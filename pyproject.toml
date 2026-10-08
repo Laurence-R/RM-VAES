@@ -1,7 +1,7 @@
 [project]
 name = "hdr-ldr-hybrid"
 version = "0.1.0"
-description = "Add your description here"
+description = "Real-Time Machine-Preferred Visual Assistance and Enhancement System for HDR-LDR Hybrid Architectures"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
