@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# images
+input-images/
+input-images-2/
+output-images-drago/
+output-images-reinhard/
+output-images-mantiuk/
+output-images-ours/
