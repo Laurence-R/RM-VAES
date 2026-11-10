@@ -1,120 +1,136 @@
-import cv2
+"""GPU tone-mapping operators used by the HDR preprocessing pipeline.
+
+All public functions keep tensors on the same device as the input. Linear TM
+follows OpenCV ``createTonemap`` (per-image min-max + gamma). Reinhard TM
+follows OpenCV ``createTonemapReinhard`` but does not mutate the intensity
+parameter between calls.
+"""
+
+from __future__ import annotations
+
 import torch
-from tqdm import tqdm
+import kornia as K
 
-# This script implement many kinds of Tone Mapping methods On GPU
 
-def linear_tm_gpu(cpu_images: list, device: torch.device, gamma: float = 1.0) -> list:
-    """
-    在指定的 GPU 上執行純粹的 Linear Tone Mapping 數學運算
-    注意：因為我們只做純數學運算，所以不需要像卷積神經網路一樣把維度轉成 CHW
-    直接保留 OpenCV 預設的 HWC 維度即可。
-    """
-    gpu_results = []
-    
-    for img_np in tqdm(cpu_images):
-        # 1. 從 CPU 記憶體上傳至 GPU (Tensor)
-        img_t = torch.from_numpy(img_np).to(device)
-        
-        # 2. Linear Tone Mapping 演算法
-        # 找出整張影像中的最大亮度值
-        max_val = torch.max(img_t)
-        
-        if max_val > 0:
-            # 將數值線性縮放至 0.0 ~ 1.0
-            img_t = img_t / max_val
-            
-        # Gamma 校正 (非 1.0 時才執行)
-        if gamma != 1.0:
-             img_t = torch.clamp(img_t, min=0.0)
-             img_t = torch.pow(img_t, 1.0 / gamma)
-             
-        # 3. 轉回 [0, 255] 範圍
-        img_t = img_t * 255.0
-        
-        # 限制極端值並轉換為 8-bit 整數型態 (uint8)
-        img_t = torch.clamp(img_t, min=0, max=255).to(torch.uint8)
-        
-        # 將運算完畢的 Tensor 留在 GPU 記憶體中，只將參考加入清單
-        gpu_results.append(img_t)
-        
-    # 等待 GPU 序列中的所有任務運算完畢，確保計時與後續抓取資料的準確性
-    if device.type == 'cuda':
-        torch.cuda.synchronize()
-    elif device.type == 'mps':
-        torch.mps.synchronize()
-        
-    return gpu_results
+def _as_nchw(images: torch.Tensor) -> tuple[torch.Tensor, bool]:
+    """Ensure the tensor has a batch dimension.
 
-def reinhard_tm_gpu(cpu_images: list, device: torch.device, gamma: float = 1.0) -> list:
-    """
-    Applies Reinhard Tone Mapping.
-    Converts processed images to PyTorch tensors on the specified device.
-    
     Args:
-        cpu_images: List of input images (NumPy arrays or PyTorch Tensors on CPU).
-        device: Target PyTorch device (e.g., 'cuda:0').
-        gamma: Gamma correction value (default 1.0).
-    """
-    tonemap_reinhard = cv2.createTonemapReinhard(gamma=gamma)
-    out_images = []
-    
-    for img in tqdm(cpu_images):
-        # Ensure input is a NumPy array for OpenCV processing
-        img_np = img.cpu().numpy() if isinstance(img, torch.Tensor) else img
-        
-        # Apply tone mapping (OpenCV runs mathematically accurate algorithms)
-        ldr_img = tonemap_reinhard.process(img_np)
-        if ldr_img is None:
-            continue
-            
-        # Convert 32-bit float [0.0, 1.0] back to 8-bit [0, 255] tensor on target device
-        ldr_tensor = torch.from_numpy(ldr_img).to(device)
-        ldr_tensor = torch.clamp(ldr_tensor * 255.0, 0, 255).to(torch.uint8)
-        out_images.append(ldr_tensor)
-        
-    return out_images
+        images: RGB tensor of shape (C, H, W) or (N, C, H, W).
 
-def drago_tm_gpu(cpu_images: list, device: torch.device, gamma: float = 1.0) -> list:
+    Returns:
+        batch: Tensor of shape (N, C, H, W).
+        squeezed: Whether a batch dimension was added and should be removed later.
     """
-    Applies Drago Tone Mapping.
-    Converts processed images to PyTorch tensors on the specified device.
-    """
-    # Drago typically retains detail well with these default bias/saturation settings
-    tonemap_drago = cv2.createTonemapDrago(gamma=gamma, saturation=1.0, bias=0.85)
-    out_images = []
-    
-    for img in tqdm(cpu_images):
-        img_np = img.cpu().numpy() if isinstance(img, torch.Tensor) else img
-        
-        ldr_img = tonemap_drago.process(img_np)
-        if ldr_img is None:
-            continue
-            
-        ldr_tensor = torch.from_numpy(ldr_img).to(device)
-        ldr_tensor = torch.clamp(ldr_tensor * 255.0, 0, 255).to(torch.uint8)
-        out_images.append(ldr_tensor)
-        
-    return out_images
+    if images.ndim == 3:
+        return images.unsqueeze(0), True
+    if images.ndim == 4:
+        return images, False
+    raise ValueError(f"Expected (C, H, W) or (N, C, H, W), got shape {tuple(images.shape)}")
 
-def mantiuk_tm_gpu(cpu_images: list, device: torch.device, gamma: float = 1.0) -> list:
+
+def _minmax_normalize(images: torch.Tensor) -> torch.Tensor:
+    """Independently stretch each image in a batch to [0, 1].
+
+    Args:
+        images: Float tensor of shape (N, C, H, W).
+
+    Returns:
+        normalized: Tensor of the same shape. Constant images are copied unchanged.
     """
-    Applies Mantiuk Tone Mapping.
-    Converts processed images to PyTorch tensors on the specified device.
+    n = images.shape[0]
+    flat = images.reshape(n, -1)
+    min_v = flat.amin(dim=1).view(n, 1, 1, 1)
+    max_v = flat.amax(dim=1).view(n, 1, 1, 1)
+    span = max_v - min_v
+    stretched = (images - min_v) / span.clamp(min=1e-8)
+    return torch.where(span <= 1e-8, images, stretched)
+
+
+def _apply_gamma(images: torch.Tensor, gamma: float) -> torch.Tensor:
+    """Apply gamma correction if gamma is not 1.
+
+    Args:
+        images: Float tensor, typically already in [0, 1].
+        gamma: Gamma value. ``1.0`` is a no-op.
+
+    Returns:
+        corrected: Tensor of the same shape.
     """
-    # Mantiuk boosts local contrast; scale controls the strength
-    tonemap_mantiuk = cv2.createTonemapMantiuk(gamma=gamma, scale=0.7, saturation=1.0)
-    out_images = []
-    
-    for img in tqdm(cpu_images):
-        img_np = img.cpu().numpy() if isinstance(img, torch.Tensor) else img
-        
-        ldr_img = tonemap_mantiuk.process(img_np)
-        if ldr_img is None:
-            continue
-            
-        ldr_tensor = torch.from_numpy(ldr_img).to(device)
-        ldr_tensor = torch.clamp(ldr_tensor * 255.0, 0, 255).to(torch.uint8)
-        out_images.append(ldr_tensor)
-        
-    return out_images
+    if abs(gamma - 1.0) < 1e-8:
+        return images
+    return images.clamp(min=0.0).pow(1.0 / gamma)
+
+
+def linear_tm_gpu(hdr: torch.Tensor, gamma: float = 1.0) -> torch.Tensor:
+    """Linear tone mapping on GPU: per-image min-max stretch, then gamma.
+
+    Args:
+        hdr: HDR RGB tensor on GPU, shape (C, H, W) or (N, C, H, W), float32.
+        gamma: Gamma correction applied after normalization. Default 1.0.
+
+    Returns:
+        ldr: Tone-mapped RGB tensor on the same device and shape, float32 in [0, 1]
+            (constant inputs are left unchanged, matching OpenCV).
+    """
+    batch, squeezed = _as_nchw(hdr)
+    ldr = _apply_gamma(_minmax_normalize(batch), gamma)
+    return ldr.squeeze(0) if squeezed else ldr
+
+
+def reinhard_tm_gpu(
+    hdr: torch.Tensor,
+    gamma: float = 1.0,
+    intensity: float = 0.0,
+    light_adapt: float = 1.0,
+    color_adapt: float = 0.0,
+) -> torch.Tensor:
+    """Photographic Reinhard tone mapping on GPU.
+
+    The operator matches OpenCV ``createTonemapReinhard``:
+    min-max linear TM, global Reinhard with light/color adaptation, then
+    a second min-max linear TM with gamma.
+
+    Args:
+        hdr: HDR RGB tensor on GPU, shape (C, H, W) or (N, C, H, W), float32.
+        gamma: Final gamma correction. Default 1.0.
+        intensity: Brightness bias; OpenCV uses ``exp(-intensity)`` as the scale.
+            Default 0.0.
+        light_adapt: Mix between local and global luminance adaptation in [0, 1].
+            Default 1.0 (fully local).
+        color_adapt: Mix between per-channel and luminance adaptation in [0, 1].
+            Default 0.0 (luminance only).
+
+    Returns:
+        ldr: Tone-mapped RGB tensor on the same device and shape, float32 in [0, 1].
+    """
+    batch, squeezed = _as_nchw(hdr)
+    img = _minmax_normalize(batch)
+
+    gray = K.color.rgb_to_grayscale(img)
+    log_img = torch.log(gray.clamp(min=1e-4))
+
+    n = img.shape[0]
+    log_flat = log_img.reshape(n, -1)
+    log_mean = log_flat.mean(dim=1).view(n, 1, 1, 1)
+    log_min = log_flat.amin(dim=1).view(n, 1, 1, 1)
+    log_max = log_flat.amax(dim=1).view(n, 1, 1, 1)
+
+    key = (log_max - log_mean) / (log_max - log_min).clamp(min=1e-8)
+    map_key = 0.3 + 0.7 * key.clamp(min=0.0).pow(1.4)
+    intensity_scale = float(torch.exp(torch.tensor(-intensity)))
+
+    chan_mean = img.mean(dim=(-2, -1), keepdim=True)
+    gray_mean = gray.mean(dim=(-2, -1), keepdim=True)
+    global_adapt = color_adapt * chan_mean + (1.0 - color_adapt) * gray_mean
+
+    adapt = color_adapt * img + (1.0 - color_adapt) * gray
+    adapt = light_adapt * adapt + (1.0 - light_adapt) * global_adapt
+    adapt = (intensity_scale * adapt).clamp(min=0.0).pow(map_key)
+
+    # 0 / (0 + 0) is NaN; OpenCV then spreads that through the final min-max stretch.
+    denom = adapt + img
+    img = torch.where(denom > 0, img / denom, torch.zeros_like(img))
+    ldr = _apply_gamma(_minmax_normalize(img), gamma)
+    ldr = torch.nan_to_num(ldr, nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+    return ldr.squeeze(0) if squeezed else ldr

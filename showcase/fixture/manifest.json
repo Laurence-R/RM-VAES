@@ -1,0 +1,51 @@
+{
+  "protocol": {
+    "dataset": "LOD 測試集",
+    "source": "fixture",
+    "left_title": "ldr-dark + rgb-dark 微調權重",
+    "right_title": "raw-dark + RM-VAES + ours 微調權重",
+    "weights_left": "rgb-dark.pt",
+    "weights_right": "ours.pt",
+    "conf": 0.25,
+    "map50_left": null,
+    "map50_right": null,
+    "note": "尚無標註，不計算 mAP",
+    "exported_count": 2,
+    "paired_count": null,
+    "limit": null
+  },
+  "images": [
+    {
+      "id": "demo-night-01",
+      "left_image": "images/demo-night-01_ldr.png",
+      "right_image": "images/demo-night-01_rmvaes.png",
+      "gt": [
+        {"cls": "car", "xyxy": [120, 180, 420, 360]},
+        {"cls": "motorbike", "xyxy": [480, 220, 640, 400]}
+      ],
+      "pred_left": [],
+      "pred_right": [
+        {"cls": "car", "conf": 0.86, "xyxy": [118, 176, 424, 358]},
+        {"cls": "motorbike", "conf": 0.74, "xyxy": [476, 214, 646, 404]}
+      ]
+    },
+    {
+      "id": "demo-night-02",
+      "left_image": "images/demo-night-02_ldr.png",
+      "right_image": "images/demo-night-02_rmvaes.png",
+      "gt": [
+        {"cls": "car", "xyxy": [60, 200, 250, 380]},
+        {"cls": "car", "xyxy": [280, 190, 470, 370]},
+        {"cls": "bus", "xyxy": [520, 140, 860, 420]}
+      ],
+      "pred_left": [
+        {"cls": "car", "conf": 0.41, "xyxy": [70, 210, 240, 360]}
+      ],
+      "pred_right": [
+        {"cls": "car", "conf": 0.91, "xyxy": [58, 198, 252, 378]},
+        {"cls": "car", "conf": 0.77, "xyxy": [276, 188, 474, 372]},
+        {"cls": "bus", "conf": 0.83, "xyxy": [516, 136, 864, 424]}
+      ]
+    }
+  ]
+}

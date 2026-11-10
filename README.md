@@ -1,5 +1,219 @@
-# Real-Time Machine-Preferred Visual Assistance and Enhancement System for HDR-LDR Hybrid Architectures
+# RM-VAES
 
-This research is in progress.
+基於 HDR-LDR 混合架構之即時機器偏好視覺輔助增強系統
 
-![Research Architecture](flow-chart.png)
+**R**eal-Time **M**achine-Preferred **V**isual **A**ssistance and **E**nhancement **S**ystem for HDR-LDR Hybrid Architectures
+
+儲存庫：<https://github.com/Laurence-R/RM-VAES>
+
+本儲存庫實作 RM-VAES。它是給夜間自動駕駛用的影像前處理系統：輸入 16-bit HDR，輸出適合既有物件偵測器的 8-bit LDR。優化目標是機器感知，神經網路只負責標出低光區域，像素本身由可解釋的傳統算法修改。內容對應 IMP2026（2026/12/12）投稿全文，全文見 [`.docs/IMP2026中文全文 (去識別版).pdf`](<.docs/IMP2026中文全文%20(去識別版).pdf>)。
+
+關鍵詞：自動駕駛、即時、LDR、HDR、機器視覺感知
+
+## 要處理的問題
+
+夜間道路上，車載相機經過 ISP 得到的 LDR 影像容易截斷。暗處變成死黑、亮處變成死白，光線與邊緣無法還原。現有偵測器多半用日間 LDR 資料訓練，夜間會有明顯的領域落差。夜間 HDR 又少、標註貴，很難靠重訓偵測器解決。
+
+常見低光增強網路（LLNet、EnlightenGAN、ZeroDCE / ZeroDCE++、SCI / SCI++）有另外兩個限制。它們的結構與損失假設輸入是 LDR，不接受 HDR。它們也直接生成像素，決策難追溯，和 ISO 21448（SOTIF，預期功能安全）重視的可驗證性不容易對齊。針對人眼視覺品質優化的影像，也不保證對下游偵測器更好。
+
+和偵測器聯合訓練的神經色調映射能把目標轉到機器感知，但前處理綁死某一個偵測器。感測器或偵測架構一換，整條管線就要重訓。
+
+## 系統架構
+
+RM-VAES 全程在 32-bit 浮點數域處理 HDR。暗部遮罩與全圖 CLAHE 分成兩條支線同時進行，匯合後再做 Reinhard 色調映射。神經網路不改像素。
+
+![RM-VAES 系統流程](.docs/architecture.png)
+
+1. **載入。** 讀入 16-bit HDR，轉成 float32。本儲存庫把 `uint16` 除以 65535，得到 `[0, 1]`。
+2. **Linear 色調映射。** 逐張、逐通道做 min-max，得到 YOLO 能直接吃的 LDR。
+
+   $$C_{LDR}(x)=\frac{C_{HDR}(x)-L_{min}}{L_{max}-L_{min}}$$
+
+3. **低光區域分割。** 以 SBU-Shadow 跨領域微調後的 YOLO26-SEM-DARK 做二元語意分割，每個像素判成 Dark 或 Bright，得到遮罩 $Mask_{dark}$。推論使用 TensorRT FP16。模型只產出遮罩。
+4. **全圖 CLAHE。** 從原始 HDR 複製一份，轉到 YCbCr，只對 Y 通道做 GPU CLAHE。全圖增強會放大高光與雜訊，所以不能單獨當輸出。
+5. **GASGB-Fusion。** 遮罩先做可分離高斯模糊，硬邊界變成權重圖 $W\in[0,1]$，避免接縫被偵測器當成物體邊緣。再把原始 HDR 的亮處與 CLAHE 後的暗處融合，輸出仍是 HDR。
+
+   $$W = Mask_{dark} * G_{2D}$$
+
+   $$O = I_{HDR}\times(1-W)+I_{CLAHE}\times W$$
+
+6. **Reinhard 色調映射。** 把融合後的 HDR 壓成 8-bit LDR，保留高光紋理。論文以 $L_{out}=L_{in}/(1+L_{in})$ 說明這個算子的壓縮特性。程式對齊 OpenCV `createTonemapReinhard`：min-max、光度適應，再做一次 min-max 與 gamma。
+
+步驟 2–3 與步驟 4 在兩條 CUDA stream 上重疊。CLAHE 讀原始 HDR，不等遮罩。兩條都結束後才做融合與 Reinhard。實作預設如下。
+
+| 參數 | 值 |
+| --- | --- |
+| 採用組合 | L-R：遮罩分支用 Linear，融合後用 Reinhard |
+| CLAHE clip limit | 2.0 |
+| CLAHE tile | 16 × 16 |
+| 高斯模糊 σ | 7 |
+| 分割輸入邊長 | 640 |
+| 批次 | 每 32 張載入、處理、寫出後釋放 |
+
+## 實驗
+
+硬體是 RTX 3080 10GB、CUDA 12.6。偵測實驗統一用 YOLO26n 從頭訓練，設定為 epoch 100、batch size 32、image size 640、patience 15。表內數值皆為百分比。
+
+### 資料
+
+偵測比較使用 LOD Dataset。它有成對的 8-bit sRGB 與未白平衡 16-bit HDR，並分成正常曝光與低曝光。
+
+| | RGB-Normal | RGB-Dark | RAW-Normal | RAW-Dark |
+| --- | ---: | ---: | ---: | ---: |
+| 圖片 | 2230 | 2230 | 2230 | 2230 |
+| 訓練 / 驗證 / 測試 | 1561 / 446 / 223 | 同左 | 同左 | 同左 |
+| 類別 | 8 | 8 | 8 | 8 |
+| 尺寸 | 1200×800 | 同左 | 同左 | 同左 |
+
+### YOLO26-SEM-DARK
+
+日間陰影資料集 SBU-Shadow 先做領域對齊：綠色通道偏移 `beta=100` 並截斷，再降曝，使影像接近未經白平衡的 HDR 偏綠外觀。接著以 YOLO26n-sem 預訓練權重微調，epoch 65、batch size 32、image size 640、patience 15。
+
+| Class | Pixels | mIoU | PixAcc |
+| --- | ---: | ---: | ---: |
+| All | 187,595,368 | 0.90 | 0.967 |
+| Bright | 151,779,456 | 0.96 | 0.980 |
+| Dark | 35,815,912 | 0.84 | 0.912 |
+
+Dark 類別 IoU 0.84、像素準確率 91.2%。
+
+### 色調映射怎麼選
+
+在 LOD 上，只用一種色調映射把 16-bit HDR 壓成 LDR，再從頭訓練 YOLO26n。Linear 與 Reinhard 的 mAP 最好，因此遮罩分支用 Linear、最終輸出用 Reinhard。
+
+| 指標 | Linear | Reinhard | Drago | Mantiuk |
+| --- | ---: | ---: | ---: | ---: |
+| mAP50 | 56.3 | 56.7 | 55.2 | 56.4 |
+| mAP50-95 | 33.1 | 32.8 | 32.4 | 32.6 |
+| Precision | 67.1 | 72.3 | 74.8 | 71.5 |
+| Recall | 49.5 | 48.0 | 45.9 | 47.7 |
+| F1 | 57.0 | 57.0 | 56.0 | 56.0 |
+
+### 和既有增強方法比較
+
+後端都是從頭訓練的 YOLO26n。L / R 表示步驟 2 與步驟 6 的順序：L 是 Linear，R 是 Reinhard。本儲存庫的管線是 **L-R**。
+
+驗證集上，R-R 的 mAP50-95、Precision、F1 最高，mAP50 與 ZeroDCE++ 同為 61.9。到了測試集，R-R 和以 LDR 為輸入的方法一起下滑。L-R 在測試集的 mAP50、mAP50-95、Recall、F1 最高，而且高於自己的驗證集結果。
+
+**驗證集**
+
+| 方法 | 輸入 | mAP50 | mAP50-95 | Precision | Recall | F1 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | LDR | 57.0 | 33.5 | 68.7 | 51.3 | 58.0 |
+| CLAHE | LDR | 55.3 | 30.8 | 66.1 | 50.8 | 57.0 |
+| ZeroDCE++ | LDR | 61.9 | 36.6 | 71.9 | 53.9 | 61.0 |
+| SCI++ | LDR | 61.1 | 35.6 | 69.1 | 54.3 | 60.0 |
+| Linear | HDR | 56.3 | 33.1 | 67.1 | 49.5 | 57.0 |
+| RM-VAES (L-L) | Hybrid | 58.2 | 33.3 | 73.3 | 49.7 | 59.0 |
+| RM-VAES (L-R) | Hybrid | 59.4 | 36.1 | 75.2 | 51.1 | 60.0 |
+| RM-VAES (R-L) | Hybrid | 58.7 | 33.9 | 71.1 | 49.8 | 58.0 |
+| RM-VAES (R-R) | Hybrid | 61.9 | 37.7 | 78.7 | 52.5 | 62.0 |
+
+**測試集**
+
+| 方法 | 輸入 | mAP50 | mAP50-95 | Precision | Recall | F1 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | LDR | 55.7 | 31.6 | 67.1 | 51.6 | 58.0 |
+| CLAHE | LDR | 54.0 | 29.2 | 61.4 | 48.8 | 54.0 |
+| ZeroDCE++ | LDR | 56.0 | 32.0 | 67.7 | 48.7 | 56.0 |
+| SCI++ | LDR | 55.6 | 31.4 | 63.3 | 51.0 | 55.0 |
+| Linear | HDR | 58.2 | 34.7 | 70.3 | 51.3 | 59.0 |
+| RM-VAES (L-L) | Hybrid | 57.0 | 33.0 | 71.0 | 47.3 | 56.0 |
+| **RM-VAES (L-R)** | Hybrid | **63.2** | **37.7** | 70.9 | **55.1** | **61.0** |
+| RM-VAES (R-L) | Hybrid | 58.1 | 35.0 | 68.0 | 52.0 | 58.0 |
+| RM-VAES (R-R) | Hybrid | 58.6 | 34.8 | 75.3 | 51.0 | 59.0 |
+
+相對原始 LDR Baseline，L-R 在測試集的 mAP50 提升 7.5 個百分點（55.7 → 63.2），mAP50-95 提升 6.1 個百分點（31.6 → 37.7）。測試集 Precision 以 R-R 的 75.3 較高。
+
+這組比較是「每種前處理各訓練一個偵測器」。固定偵測器權重、跨資料集，以及車載嵌入式平台上的驗證，仍是後續工作。
+
+### 延遲
+
+在 RTX 3080 上連續處理時，單張前處理約 12–14 ms，中位數 12.3 ms，低於 30 ms 的即時門檻。主要時間花在 CLAHE。階段之間有重疊，各階段相加會大於牆鐘時間。
+
+本機可用 CUDA Event 重測，圖寫到 `benchmark-charts/gpu_pipeline_latency.png`。重測數值會隨 GPU 與 TensorRT engine 改變，論文報告的中位數是 12.3 ms。
+
+## 儲存庫結構
+
+```text
+.
+├── main_gpu.py              # L-R 前處理：載入、雙 stream、融合、寫出
+├── tonemap_gpu.py           # Linear 與 Reinhard
+├── export_sem_engine.py     # 把 YOLO26-SEM-DARK 編成 FP16 TensorRT engine
+├── visualize.py             # 各階段 CUDA Event 延遲圖
+├── showcase/                # LOD 對照頁與 ROD 夜間 RAW 展示
+├── detector_weights/        # LOD 展示用的兩個偵測器
+├── .docs/                   # 架構圖與論文全文
+├── pyproject.toml
+└── yolo26n-sem-dark.pt      # 暗部分割權重（需自行放在根目錄）
+```
+
+資料夾 `input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。
+
+| 權重 | 用途 |
+| --- | --- |
+| `yolo26n-sem-dark.pt` | 暗部分割，執行管線時必備 |
+| `yolo26n-sem-dark.engine` | `export_sem_engine.py` 產生，推論時實際載入 |
+| `detector_weights/rgb-dark.pt` | LOD 展示左側：暗光 LDR 上微調的偵測器 |
+| `detector_weights/ours.pt` | LOD 展示右側：RM-VAES 影像上微調的偵測器 |
+| `yolo26l.pt` | ROD 展示用的 YOLO26l，不是 LOD 微調權重 |
+| `yolo26n-sem.pt` | 微調分割模型時的預訓練起點，執行時不載入 |
+| `yolo26n.pt` | YOLO26n 偵測權重，執行時不載入 |
+
+## 環境與執行
+
+需要 Python 3.13 與 NVIDIA GPU。PyTorch 使用 CUDA 12.6 的輪子。暗部遮罩只走 CUDA 上的 TensorRT engine。
+
+```bash
+uv sync
+uv run python export_sem_engine.py
+```
+
+把 16-bit PNG 放進 `input-images/`。輸出在 `output-images-ours-rl/`。
+
+```bash
+uv run python main_gpu.py
+```
+
+重測延遲：
+
+```bash
+uv run python visualize.py --input ./input-images --output ./benchmark-charts --limit 100
+```
+
+### LOD 對照
+
+`lod_images/` 需要成對的 `ldr-dark/`、`raw-dark/`，以及計算 mAP 用的 `labels/`、`data.yaml`。左側是暗光 LDR 配 `rgb-dark.pt`，右側是 HDR 經過 RM-VAES 再配 `ours.pt`。
+
+```bash
+uv run python showcase/export_lod.py --limit 4
+uv run python showcase/lod_app.py
+```
+
+頁面開啟後會讀上一次的 manifest。按下「開始測試」會重新匯出並更新表格與圖片，預設 Gradio 埠。
+
+### ROD 夜間 RAW
+
+`rod_images/` 放無檔頭 RAW。單幀 2880×1856、RGGB、每像素 3 bytes。頁面左側是同一張 HDR 的 Linear 色調映射，右側是 RM-VAES，偵測器是 `yolo26l.pt`。
+
+```bash
+uv run python showcase/export_rod.py --limit 1
+uv run python showcase/rod_app.py
+```
+
+展示頁聽 `7861`。
+
+## 後續
+
+論文指出兩個還沒收斂的方向：把管線放到 NVIDIA Jetson Orin 這類車載平台，量功耗與吞吐量；以及讓 CLAHE 的 tile、clip limit 與高斯核隨場景亮度改變。目前這三個超參數是固定的。
+
+## 參考文獻
+
+完整書目在論文 PDF。方法直接用到的出處如下。
+
+1. T. F. Yago Vicente et al., “Large-Scale Training of Shadow Detectors with Noisily-Annotated Shadow Examples,” ECCV, 2016.
+2. K. Zuiderveld, “Contrast-Limited Adaptive Histogram Equalization,” in *Graphics Gems IV*, 1994.
+3. E. Reinhard et al., “Photographic Tone Reproduction for Digital Images,” *ACM Trans. Graph.*, 2002.
+4. *Road Vehicles — Safety of the Intended Functionality*, ISO 21448:2022.
+5. Y. Hong et al., “Crafting Object Detection in Very Low Light,” BMVC, 2021.
+6. R. Sapkota et al., “YOLO26: Key Architectural Enhancements and Performance Benchmarking for Real-Time Object Detection,” arXiv:2509.25164, 2025.

@@ -11,8 +11,18 @@ wheels/
 
 # images
 input-images/
-input-images-2/
-output-images-drago/
-output-images-reinhard/
-output-images-mantiuk/
+input-videos/
+lod_images/
+rod_images/
+
+# showcase exports
+showcase/output/
+showcase/rod_output/
+
+# pipeline outputs
 output-images-ours/
+output-images-ours-rl/
+
+# TensorRT exports are specific to the GPU that built them
+*.engine
+*.onnx

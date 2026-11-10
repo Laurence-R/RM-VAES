@@ -1,5 +1,5 @@
 [project]
-name = "hdr-ldr-hybrid"
+name = "RM-VAES"
 version = "0.1.0"
 description = "Real-Time Machine-Preferred Visual Assistance and Enhancement System for HDR-LDR Hybrid Architectures"
 readme = "README.md"
@@ -12,6 +12,8 @@ dependencies = [
     "torchaudio>=2.6.0",
     "torchvision>=0.21.0",
     "tqdm>=4.70.1",
+    "gradio>=6.31.0",
+    "tensorrt-cu12>=10.0.0,<11",
 ]
 
 [[tool.uv.index]]
