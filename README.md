@@ -6,7 +6,9 @@
 
 儲存庫：<https://github.com/Laurence-R/RM-VAES>
 
-本儲存庫實作 RM-VAES。它是給夜間自動駕駛用的影像前處理系統：輸入 16-bit HDR，輸出適合既有物件偵測器的 8-bit LDR。優化目標是機器感知，神經網路只負責標出低光區域，像素本身由可解釋的傳統算法修改。內容對應 IMP2026（2026/12/12）投稿全文，全文見 [`.docs/IMP2026中文全文 (去識別版).pdf`](<.docs/IMP2026中文全文%20(去識別版).pdf>)。
+本儲存庫實作 RM-VAES。它是給夜間自動駕駛用的影像前處理系統：輸入 16-bit HDR，輸出適合既有物件偵測器的 8-bit LDR。優化目標是機器感知，神經網路只負責標出低光區域，像素本身由可解釋的傳統算法修改。內容對應 IMP2026（2026/12/12）投稿全文，全文見 [`docs/IMP2026中文全文 (去識別版).pdf`](<docs/IMP2026中文全文%20(去識別版).pdf>)。
+
+> 開發者與 AI agent：先讀 [`CLAUDE.md`](CLAUDE.md)（工作規則）、[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)（模組與資料流）、[`docs/STATUS.md`](docs/STATUS.md)（目前進度與待辦）。
 
 關鍵詞：自動駕駛、即時、LDR、HDR、機器視覺感知
 
@@ -22,7 +24,7 @@
 
 RM-VAES 全程在 32-bit 浮點數域處理 HDR。暗部遮罩與全圖 CLAHE 分成兩條支線同時進行，匯合後再做 Reinhard 色調映射。神經網路不改像素。
 
-![RM-VAES 系統流程](.docs/architecture.png)
+![RM-VAES 系統流程](docs/architecture.png)
 
 1. **載入。** 讀入 16-bit HDR，轉成 float32。本儲存庫把 `uint16` 除以 65535，得到 `[0, 1]`。
 2. **Linear 色調映射。** 逐張、逐通道做 min-max，得到 YOLO 能直接吃的 LDR。
@@ -137,75 +139,126 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 
 ```text
 .
-├── main_gpu.py              # L-R 前處理：載入、雙 stream、融合、寫出
-├── tonemap_gpu.py           # Linear 與 Reinhard
-├── export_sem_engine.py     # 把 YOLO26-SEM-DARK 編成 FP16 TensorRT engine
-├── visualize.py             # 各階段 CUDA Event 延遲圖
-├── showcase/                # LOD 對照頁與 ROD 夜間 RAW 展示
-├── detector_weights/        # LOD 展示用的兩個偵測器
-├── .docs/                   # 架構圖與論文全文
-├── pyproject.toml
-└── yolo26n-sem-dark.pt      # 暗部分割權重（需自行放在根目錄）
+├── rmvaes/                  # 核心套件（uv sync 時以 editable 安裝）
+│   ├── config.py            #   論文固定超參數：CLAHE、σ、分割輸入邊長、批次
+│   ├── paths.py             #   repo 根目錄、weights/、路徑解析
+│   ├── io.py                #   HDR 載入、上傳 GPU、寫出 PNG、tensor ↔ BGR
+│   ├── tonemap.py           #   Linear 與 Reinhard（對齊 OpenCV）
+│   ├── enhance.py           #   CLAHE、遮罩高斯模糊、GASGB-Fusion
+│   ├── segmenter.py         #   YOLO26-SEM-DARK 的 TensorRT FP16 推論
+│   ├── pipeline.py          #   雙 stream 編排，process_batch() 是唯一入口
+│   ├── batch.py             #   整個資料夾分批處理
+│   ├── benchmark.py         #   CUDA Event 計時與延遲圖
+│   └── datasets/rod.py      #   ROD 無檔頭 24-bit RAW 解碼
+├── scripts/                 # 命令列入口
+│   ├── run_pipeline.py      #   資料夾 → LDR
+│   ├── export_engine.py     #   編出 FP16 TensorRT engine
+│   └── benchmark.py         #   重測延遲並繪圖
+├── showcase/                # 展示頁（FastAPI + React）
+│   ├── common/              #   共用：FastAPI 工廠、畫框、指標、manifest
+│   ├── lod/                 #   LOD 對照：Baseline / SCI++ / Ours
+│   ├── rod/                 #   ROD 夜間 RAW
+│   └── web/                 #   Vite + React 前端
+├── weights/                 # 所有 .pt 權重（engine 也放這裡，不進版控）
+├── third_party/SCI/         # SCI++ 上游（git submodule）
+├── tests/                   # pytest；GPU 測試會在缺少 CUDA 或 engine 時自動略過
+├── docs/                    # 架構說明、進度、架構圖、論文全文
+├── CLAUDE.md                # 給開發者與 AI agent 的工作規則
+└── pyproject.toml
 ```
 
-資料夾 `input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。
+資料夾 `input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、`showcase/output/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。
 
 | 權重 | 用途 |
 | --- | --- |
-| `yolo26n-sem-dark.pt` | 暗部分割，執行管線時必備 |
-| `yolo26n-sem-dark.engine` | `export_sem_engine.py` 產生，推論時實際載入 |
-| `detector_weights/rgb-dark.pt` | LOD 展示左側：暗光 LDR 上微調的偵測器 |
-| `detector_weights/ours.pt` | LOD 展示右側：RM-VAES 影像上微調的偵測器 |
-| `yolo26l.pt` | ROD 展示用的 YOLO26l，不是 LOD 微調權重 |
-| `yolo26n-sem.pt` | 微調分割模型時的預訓練起點，執行時不載入 |
-| `yolo26n.pt` | YOLO26n 偵測權重，執行時不載入 |
+| `weights/yolo26n-sem-dark.pt` | 暗部分割，執行管線時必備 |
+| `weights/yolo26n-sem-dark.engine` | `scripts/export_engine.py` 產生，推論時實際載入 |
+| `weights/detectors/rgb-dark.pt` | LOD 展示 Baseline 與 SCI++：暗光 LDR 上微調的偵測器 |
+| `weights/detectors/ours.pt` | LOD 展示 Ours：RM-VAES 影像上微調的偵測器 |
+| `weights/yolo26l.pt` | ROD 展示用的 YOLO26l，不是 LOD 微調權重 |
+| `weights/yolo26n-sem.pt` | 微調分割模型時的預訓練起點，執行時不載入 |
+| `weights/yolo26n.pt` | YOLO26n 偵測權重，執行時不載入 |
+| `third_party/SCI/TPAMI/weights/weights_1_3500.pt` | SCI++ 官方權重，隨 submodule 取得 |
 
 ## 環境與執行
 
 需要 Python 3.13 與 NVIDIA GPU。PyTorch 使用 CUDA 12.6 的輪子。暗部遮罩只走 CUDA 上的 TensorRT engine。
 
 ```bash
+git clone --recurse-submodules https://github.com/Laurence-R/RM-VAES.git   # 已 clone 過：git submodule update --init
 uv sync
-uv run python export_sem_engine.py
+uv run python scripts/export_engine.py
 ```
 
 把 16-bit PNG 放進 `input-images/`。輸出在 `output-images-ours-rl/`。
 
 ```bash
-uv run python main_gpu.py
+uv run python scripts/run_pipeline.py                     # 可加 --input / --output / --chunk-size
+```
+
+在自己的程式裡呼叫：
+
+```python
+from rmvaes import get_device, load_hdr_image, load_segmenter, process_batch
+
+device = get_device()
+model = load_segmenter().to(device)
+hdr = load_hdr_image("frame.png").unsqueeze(0).to(device)
+ldr = process_batch(hdr, model).fused                      # (1, 3, H, W)，[0, 1]
 ```
 
 重測延遲：
 
 ```bash
-uv run python visualize.py --input ./input-images --output ./benchmark-charts --limit 100
+uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-charts --limit 100
 ```
 
 ### LOD 對照
 
-`lod_images/` 需要成對的 `ldr-dark/`、`raw-dark/`，以及計算 mAP 用的 `labels/`、`data.yaml`。左側是暗光 LDR 配 `rgb-dark.pt`，右側是 HDR 經過 RM-VAES 再配 `ours.pt`。
+`lod_images/` 需要成對的 `ldr-dark/`、`raw-dark/`，以及計算 mAP 用的 `labels/`、`data.yaml`。Baseline 是暗光 LDR 配 `rgb-dark.pt`；SCI++ 用同一張 LDR 增強後再配 `rgb-dark.pt`；Ours 是 HDR 經過 RM-VAES 再配 `ours.pt`。路徑設定在 `showcase/lod/config.json`。
 
 ```bash
-uv run python showcase/export_lod.py --limit 4
-uv run python showcase/lod_app.py
+uv run python -m showcase.lod.export --limit 4    # 只匯出，不開頁面
+uv run python -m showcase.lod                     # http://127.0.0.1:7860
 ```
 
-頁面開啟後會讀上一次的 manifest。按下「開始測試」會重新匯出並更新表格與圖片，網址是 http://127.0.0.1:7860。
+頁面開啟後會讀上一次的 manifest（`showcase/output/lod/`）。按下「開始測試」會重新匯出並更新表格與圖片。
 
 ### ROD 夜間 RAW
 
-`rod_images/` 放無檔頭 RAW。單幀 2880×1856、RGGB、每像素 3 bytes。左右都從同一張 HDR 輸入。左側經 ISP 後給 YOLO26l；右側 with RM-VAES 把原始、CLAHE 增強與 Mask 送進 GASGB-Fusion。兩邊的偵測器都是 `yolo26l.pt`。
+`rod_images/` 放無檔頭 RAW。單幀 2880×1856、RGGB、每像素 3 bytes。左右都從同一張 HDR 輸入。左側經 ISP 後給 YOLO26l；右側 with RM-VAES 把原始、CLAHE 增強與 Mask 送進 GASGB-Fusion。兩邊的偵測器都是 `yolo26l.pt`。路徑設定在 `showcase/rod/config.json`。
 
 ```bash
-uv run python showcase/export_rod.py --limit 1
-uv run python showcase/rod_app.py
+uv run python -m showcase.rod.export --limit 1
+uv run python -m showcase.rod                     # http://127.0.0.1:7861
 ```
 
-頁面開啟後會讀上一次的 manifest。按下「開始處理」會重新匯出，網址是 http://127.0.0.1:7861。
+頁面開啟後會讀上一次的 manifest（`showcase/output/rod/`）。按下「開始處理」會重新匯出。
+
+### 前端
+
+頁面由 FastAPI 直接提供 `showcase/web/dist/`。改了 `showcase/web/src/` 之後要重新建置：
+
+```bash
+cd showcase/web
+npm install
+npm run build                 # 產生 dist/
+npm run dev                   # 開發模式，API 轉到 7860；ROD 用 API_PORT=7861 npm run dev
+```
+
+## 開發
+
+```bash
+uv run pytest                 # 全部測試；沒有 GPU / engine / 資料時，GPU 測試自動略過
+uv run pytest -m "not gpu"    # 只跑 CPU 測試（CI 跑這個）
+uv run ruff check .
+```
+
+修改 `rmvaes/` 時，輸出影像必須和修改前逐位元相同，除非這次修改本來就是要改演算法。驗證方式見 [`CLAUDE.md`](CLAUDE.md)。
 
 ## 後續
 
-論文指出兩個還沒收斂的方向：把管線放到 NVIDIA Jetson Orin 這類車載平台，量功耗與吞吐量；以及讓 CLAHE 的 tile、clip limit 與高斯核隨場景亮度改變。目前這三個超參數是固定的。
+論文指出兩個還沒收斂的方向：把管線放到 NVIDIA Jetson Orin 這類車載平台，量功耗與吞吐量；以及讓 CLAHE 的 tile、clip limit 與高斯核隨場景亮度改變。目前這三個超參數是固定的，集中在 `rmvaes/config.py`。完整待辦見 [`docs/STATUS.md`](docs/STATUS.md)。
 
 ## 參考文獻
 

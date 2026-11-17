@@ -1,0 +1,34 @@
+name: Bug
+description: 程式出錯、輸出異常或頁面壞掉
+labels: [bug]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: 範圍
+      options: [rmvaes 核心管線, TensorRT / engine, scripts, LOD 展示頁, ROD 展示頁, 前端, 其他]
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 重現步驟
+      description: 執行的指令與輸入資料
+      render: bash
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 實際結果與錯誤訊息
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 預期結果
+  - type: input
+    id: env
+    attributes:
+      label: 環境
+      placeholder: "GPU、驅動 / CUDA、TensorRT 版本、OS、commit"
