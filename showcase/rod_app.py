@@ -1,8 +1,9 @@
 """ROD application page.
 
-Opening the page shows the last manifest. Pressing 「開始處理」 runs the same
-export as ``showcase/export_rod.py``. Each frame is shown twice: Linear TM on
-the left, RM-VAES on the right. The page listens on port 7861.
+The page is the Vite app in ``showcase/web``. Opening it shows the last
+manifest. 「開始處理」 runs the same export as ``showcase/export_rod.py``.
+The left column is Linear TM. The right column is RM-VAES, with the original,
+CLAHE, and mask feeding GASGB-Fusion. The page listens on port 7861.
 
     uv run python showcase/rod_app.py
 """
@@ -537,28 +538,10 @@ def count_js(ceiling: int) -> str:
 
 
 def main() -> None:
-    """Launch the application page on port 7861."""
-    ceiling = max(1, usable_frame_count(_load_config()))
-    build_demo().launch(
-        server_port=SERVER_PORT,
-        allowed_paths=[str(OUTPUT_DIR)],
-        css=(
-            ".gradio-container .main { max-width: 100% !important; }"
-            "#page-head, #page-foot { max-width: 1080px !important; width: 100% !important; "
-            "margin-left: auto !important; margin-right: auto !important; }"
-            "#compare-row { flex-wrap: nowrap !important; align-items: stretch !important; "
-            "justify-content: center !important; gap: 0 !important; }"
-            "#compare-row > div { flex: 1 1 420px !important; max-width: 560px !important; }"
-            "#without-col { border-right: 2px solid #111827 !important; padding-right: 40px !important; }"
-            "#with-col { padding-left: 40px !important; }"
-            "#compare-row .image-container, #compare-row .image-container > button { width: 100% !important; }"
-            "#compare-row img { width: 100% !important; height: auto !important; "
-            "max-height: 420px !important; object-fit: contain !important; }"
-            "#run-col { gap: 8px !important; }"
-            "#run-col button { width: 100% !important; }"
-        ),
-        js=count_js(ceiling),
-    )
+    """Serve the ROD application page on port 7861."""
+    import uvicorn
+
+    uvicorn.run("showcase.rod_server:app", host="127.0.0.1", port=SERVER_PORT, reload=False)
 
 
 if __name__ == "__main__":

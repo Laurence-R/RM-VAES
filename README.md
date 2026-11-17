@@ -190,18 +190,18 @@ uv run python showcase/export_lod.py --limit 4
 uv run python showcase/lod_app.py
 ```
 
-頁面開啟後會讀上一次的 manifest。按下「開始測試」會重新匯出並更新表格與圖片，預設 Gradio 埠。
+頁面開啟後會讀上一次的 manifest。按下「開始測試」會重新匯出並更新表格與圖片，網址是 http://127.0.0.1:7860。
 
 ### ROD 夜間 RAW
 
-`rod_images/` 放無檔頭 RAW。單幀 2880×1856、RGGB、每像素 3 bytes。頁面左側是同一張 HDR 的 Linear 色調映射，右側是 RM-VAES，偵測器是 `yolo26l.pt`。
+`rod_images/` 放無檔頭 RAW。單幀 2880×1856、RGGB、每像素 3 bytes。左右都從同一張 HDR 輸入。左側經 ISP 後給 YOLO26l；右側 with RM-VAES 把原始、CLAHE 增強與 Mask 送進 GASGB-Fusion。兩邊的偵測器都是 `yolo26l.pt`。
 
 ```bash
 uv run python showcase/export_rod.py --limit 1
 uv run python showcase/rod_app.py
 ```
 
-展示頁聽 `7861`。
+頁面開啟後會讀上一次的 manifest。按下「開始處理」會重新匯出，網址是 http://127.0.0.1:7861。
 
 ## 後續
 

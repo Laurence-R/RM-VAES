@@ -37,6 +37,7 @@ from showcase.lod_common import (
     map_class_name,
     resolve_repo_path,
 )
+from showcase.sci_pp import WEIGHTS as SCI_WEIGHTS
 
 DEFAULT_LIMIT = 4
 ProgressCallback = Callable[[int, int, str], None]
@@ -134,6 +135,8 @@ def collect_problems(config: dict[str, Any]) -> list[str]:
 
     if not SEGMENTER_WEIGHTS.is_file():
         problems.append(f"缺少暗區分割權重：{SEGMENTER_WEIGHTS}")
+    if not SCI_WEIGHTS.is_file():
+        problems.append(f"缺少 SCI++ 權重：{SCI_WEIGHTS}")
     return problems
 
 
@@ -624,7 +627,7 @@ def write_latency_chart(raw_paths: list[Path], segmenter: Any, device: Any) -> d
     import matplotlib
 
     matplotlib.use("Agg")
-    from visualize import E2E_LABEL, collect_timings, save_charts, stage_percentile
+    from visualize import E2E_LABEL, STAGE_ORDER, collect_timings, save_charts, stage_percentile
 
     if device.type != "cuda":
         raise RuntimeError("階段延遲圖使用 CUDA Event，需要 NVIDIA GPU。")
@@ -636,10 +639,19 @@ def write_latency_chart(raw_paths: list[Path], segmenter: Any, device: Any) -> d
         pair_key(Path(timing.name)): round(float(timing.wall_ms), 2)
         for timing in timings
     }
+    stages = [
+        {
+            "name": label,
+            "p50_ms": round(float(p50[label]), 2),
+            "p99_ms": round(float(p99[label]), 2),
+        }
+        for label in (E2E_LABEL, *STAGE_ORDER)
+    ]
     return {
         "n": len(timings),
         "p50_ms": round(p50[E2E_LABEL], 2),
         "p99_ms": round(p99[E2E_LABEL], 2),
+        "stages": stages,
         "chart": Path(chart_path).name,
         "resources": resources,
         "per_image_ms": per_image_ms,
@@ -653,6 +665,8 @@ def write_manifest(
     limit: int,
     left_scores: dict[str, float | None],
     right_scores: dict[str, float | None],
+    sci_scores: dict[str, float | None],
+    fps_sci: float | None,
     latency: dict[str, Any] | None,
 ) -> None:
     """Write the exported manifest after every pair succeeds.
@@ -664,6 +678,8 @@ def write_manifest(
         limit: Export cap.
         left_scores: rgb-dark metrics in ``[0, 1]``.
         right_scores: ours metrics in ``[0, 1]``.
+        sci_scores: SCI++ metrics in ``[0, 1]``, from rgb-dark on the restored LDR.
+        fps_sci: SCI++ enhancement frames per second, preprocess only.
         latency: This run's preprocessing summary, or ``None``.
     """
     view_keys = (
@@ -672,7 +688,10 @@ def write_manifest(
         "hdr_view",
         "clahe_view",
         "mask_view",
+        "fused_view",
         "right_det_view",
+        "sci_view",
+        "sci_det_view",
     )
     public_records = []
     for record in records:
@@ -682,10 +701,13 @@ def write_manifest(
             "right_image": record["right_image"],
             "clahe_image": record.get("clahe_image"),
             "mask_image": record.get("mask_image"),
+            "sci_image": record.get("sci_image"),
             "wall_ms": record.get("wall_ms"),
+            "sci_ms": record.get("sci_ms"),
             "gt": record["gt"],
             "pred_left": record["pred_left"],
             "pred_right": record["pred_right"],
+            "pred_sci": record.get("pred_sci", []),
         }
         for key in view_keys:
             if record.get(key):
@@ -710,6 +732,12 @@ def write_manifest(
             "recall_right": right_scores["recall"],
             "f1_left": left_scores["f1"],
             "f1_right": right_scores["f1"],
+            "map50_sci": sci_scores["map50"],
+            "map50_95_sci": sci_scores["map50_95"],
+            "precision_sci": sci_scores["precision"],
+            "recall_sci": sci_scores["recall"],
+            "f1_sci": sci_scores["f1"],
+            "fps_sci": fps_sci,
             "latency": latency,
             "note": MAP_NOTE if left_scores["map50"] is not None else NO_MAP_NOTE,
             "exported_count": len(records),
@@ -745,7 +773,7 @@ def export_pairs(
     limit: int,
     on_progress: ProgressCallback | None = None,
 ) -> None:
-    """Run both detectors and write images plus the manifest.
+    """Run baseline, SCI++, and Ours, then write images plus the manifest.
 
     Args:
         pairs: Every matched stem. Only the first ``limit`` are exported.
@@ -757,6 +785,8 @@ def export_pairs(
     from ultralytics import YOLO
 
     from main_gpu import get_device
+
+    from showcase.sci_pp import enhance_bgr, frames_per_second, load_model, warmup, warmup_image
 
     weights = resolve_repo_path(str(config["detector_weights"]))
     selected = pairs[:limit]
@@ -770,6 +800,8 @@ def export_pairs(
     ours = YOLO(str(weights / OURS_WEIGHTS))
     segmenter = YOLO(str(SEGMENTER_WEIGHTS))
     segmenter.to(device)
+    sci_model = load_model(device)
+    warmup(sci_model, device)
     conf = float(config.get("conf", 0.25))
 
     image_dir = OUTPUT_DIR / "images"
@@ -778,23 +810,33 @@ def export_pairs(
     label_dir = lod_images / "labels"
     class_names = load_class_names(lod_images / "data.yaml")
     records: list[dict[str, Any]] = []
+    sci_times: list[float] = []
     missing_labels = 0
     for index, (stem, ldr_path, raw_path) in enumerate(selected, start=1):
         _report(on_progress, index - 1, steps, f"第 {index} / {len(selected)} 張 {stem}")
         left_dest = image_dir / f"{stem}_ldr{ldr_path.suffix.lower()}"
         right_dest = image_dir / f"{stem}_rmvaes.png"
+        sci_dest = image_dir / f"{stem}_sci.png"
         shutil.copyfile(ldr_path, left_dest)
+        left_bgr = cv2.imread(str(left_dest), cv2.IMREAD_UNCHANGED)
+        if left_bgr is None:
+            raise RuntimeError(f"無法讀取 LDR：{left_dest}")
+        if index == 1:
+            warmup_image(sci_model, left_bgr, device)
+        sci_bgr, sci_ms = enhance_bgr(sci_model, left_bgr, device)
+        sci_times.append(sci_ms)
         right_bgr, clahe_bgr, mask_bgr = enhance_raw(raw_path, segmenter, device)
         clahe_dest = image_dir / f"{stem}_clahe.png"
         mask_dest = image_dir / f"{stem}_mask.png"
         cv2.imwrite(str(right_dest), right_bgr)
         cv2.imwrite(str(clahe_dest), clahe_bgr)
         cv2.imwrite(str(mask_dest), mask_bgr)
-        left_bgr = cv2.imread(str(left_dest), cv2.IMREAD_UNCHANGED)
+        cv2.imwrite(str(sci_dest), sci_bgr)
         label_path = label_dir / f"{stem}.txt"
         if not label_path.is_file():
             missing_labels += 1
         left_predictions = predictions_for(rgb_dark, left_dest, MAP_CONFIDENCE, predict_device)
+        sci_predictions = predictions_for(rgb_dark, sci_dest, MAP_CONFIDENCE, predict_device)
         right_predictions = predictions_for(ours, right_dest, MAP_CONFIDENCE, predict_device)
         records.append(
             {
@@ -803,12 +845,17 @@ def export_pairs(
                 "right_image": right_dest.relative_to(OUTPUT_DIR).as_posix(),
                 "clahe_image": clahe_dest.relative_to(OUTPUT_DIR).as_posix(),
                 "mask_image": mask_dest.relative_to(OUTPUT_DIR).as_posix(),
+                "sci_image": sci_dest.relative_to(OUTPUT_DIR).as_posix(),
+                "sci_ms": round(float(sci_ms), 2),
                 "left_size": (int(left_bgr.shape[1]), int(left_bgr.shape[0])),
                 "right_size": (int(right_bgr.shape[1]), int(right_bgr.shape[0])),
+                "sci_size": (int(sci_bgr.shape[1]), int(sci_bgr.shape[0])),
                 "gt": read_yolo_gt(label_path, class_names),
                 "pred_left_scored": left_predictions,
+                "pred_sci_scored": sci_predictions,
                 "pred_right_scored": right_predictions,
                 "pred_left": [box for box in left_predictions if box["conf"] >= conf],
+                "pred_sci": [box for box in sci_predictions if box["conf"] >= conf],
                 "pred_right": [box for box in right_predictions if box["conf"] >= conf],
             }
         )
@@ -816,8 +863,10 @@ def export_pairs(
         print(f"有 {missing_labels} 張找不到對應的標註。")
     _report(on_progress, len(selected), steps, "計算指標")
     left_scores = score_detector(records, "pred_left_scored", "left_size")
+    sci_scores = score_detector(records, "pred_sci_scored", "sci_size")
     right_scores = score_detector(records, "pred_right_scored", "right_size")
-    del rgb_dark, ours
+    fps_sci = frames_per_second(sci_times)
+    del rgb_dark, ours, sci_model
     if device.type == "cuda":
         import torch
 
@@ -834,15 +883,15 @@ def export_pairs(
     for record in records:
         record.update(write_lod_page_views(record, OUTPUT_DIR, raw_for_id.get(record["id"])))
     print(
-        f"mAP50 {left_scores['map50']} / {right_scores['map50']}  "
-        f"mAP50-95 {left_scores['map50_95']} / {right_scores['map50_95']}"
+        f"mAP50 {left_scores['map50']} / {sci_scores['map50']} / {right_scores['map50']}  "
+        f"mAP50-95 {left_scores['map50_95']} / {sci_scores['map50_95']} / {right_scores['map50_95']}"
     )
     print(
-        f"Precision {left_scores['precision']} / {right_scores['precision']}  "
-        f"Recall {left_scores['recall']} / {right_scores['recall']}  "
-        f"F1 {left_scores['f1']} / {right_scores['f1']}"
+        f"Precision {left_scores['precision']} / {sci_scores['precision']} / {right_scores['precision']}  "
+        f"Recall {left_scores['recall']} / {sci_scores['recall']} / {right_scores['recall']}  "
+        f"F1 {left_scores['f1']} / {sci_scores['f1']} / {right_scores['f1']}"
     )
-    print(f"前處理 P50 {latency['p50_ms']} ms  P99 {latency['p99_ms']} ms")
+    print(f"前處理 P50 {latency['p50_ms']} ms  P99 {latency['p99_ms']} ms  SCI++ FPS {fps_sci}")
     write_manifest(
         records,
         config,
@@ -850,6 +899,8 @@ def export_pairs(
         limit=limit,
         left_scores=left_scores,
         right_scores=right_scores,
+        sci_scores=sci_scores,
+        fps_sci=fps_sci,
         latency=latency,
     )
     print(f"已寫入 {OUTPUT_MANIFEST}")

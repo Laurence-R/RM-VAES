@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from showcase.export_lod import _tensor_bgr, predictions_for
+from showcase.export_lod import _mask_display, _tensor_bgr, predictions_for
 from showcase.lod_common import SEGMENTER_WEIGHTS, resolve_repo_path
 from showcase.rod_io import RAW_HEIGHT, RAW_WIDTH, bit_depth_for_scale, list_rod_files, load_rod_frame
 
@@ -33,6 +33,7 @@ OUTPUT_MANIFEST = OUTPUT_DIR / "manifest.json"
 DEFAULT_LIMIT = 1
 PAGE_VIEW_WIDTH = 1120
 _JPEG_QUALITY = 90
+_STAGE_LABELS = ("Linear TM", "YOLO26-SEM-DARK", "CLAHE", "Gaussian Blur", "Fusion", "Reinhard TM")
 ProgressCallback = Callable[[int, int, str], None]
 
 
@@ -100,16 +101,63 @@ def _print_skip(problems: list[str]) -> None:
         print(problem)
 
 
+def _percentile(values: list[float], fraction: float) -> float:
+    """Return a linear-interpolated percentile.
+
+    Args:
+        values: Sample times in milliseconds.
+        fraction: Position from ``0`` to ``1``.
+
+    Returns:
+        value: The percentile. ``0`` when ``values`` is empty.
+    """
+    if not values:
+        return 0.0
+    ordered = sorted(float(value) for value in values)
+    position = (len(ordered) - 1) * fraction
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    weight = position - lower
+    return ordered[lower] * (1.0 - weight) + ordered[upper] * weight
+
+
+def _run_rmvaes(hdr: Any, segmenter: Any) -> tuple[Any, Any, Any, dict[str, float], float | None]:
+    """Run RM-VAES once and keep the branch previews plus CUDA stage times.
+
+    Args:
+        hdr: HDR batch of shape ``(1, 3, H, W)`` on the segmenter's device.
+        segmenter: Dark-region YOLO already on that device.
+
+    Returns:
+        result: Fused image, display CLAHE, dark mask, stage milliseconds, and
+        the end-to-end wall time. Stage times are empty off CUDA.
+    """
+    import torch
+
+    from main_gpu import _process_batch_cuda, process_batch_show
+
+    with torch.inference_mode():
+        if hdr.device.type == "cuda":
+            fused, stages, wall_ms, shown = _process_batch_cuda(
+                hdr, segmenter, profile=True, previews=True
+            )
+            clahe, mask = shown if shown is not None else (fused, fused[:, :1])
+            return fused, clahe, mask, stages or {}, wall_ms
+        fused, clahe, mask = process_batch_show(hdr, segmenter)
+        return fused, clahe, mask, {}, None
+
+
 def _save_pair(
     hdr: Any,
     segmenter: Any,
     image_dir: Path,
     stem: str,
-) -> dict[str, str]:
-    """Write Linear TM and the RM-VAES result for one frame.
+) -> tuple[dict[str, str], dict[str, float], float | None]:
+    """Write Linear TM, the two RM-VAES branches, and the fused result.
 
     Linear TM is applied to the same HDR tensor RM-VAES receives. It is not
-    fed back into fusion.
+    fed back into fusion. The original input shown on the page is this Linear
+    preview, because the 24-bit RAW itself is not a viewable image.
 
     Args:
         hdr: HDR batch of shape ``(1, 3, H, W)`` on the segmenter's device.
@@ -118,29 +166,32 @@ def _save_pair(
         stem: File stem used in the output names.
 
     Returns:
-        names: Manifest keys to paths relative to ``OUTPUT_DIR``.
+        saved: Manifest paths, per-stage milliseconds, and the wall time.
     """
     import cv2
     import torch
 
-    from main_gpu import process_batch_gpu
     from tonemap_gpu import linear_tm_gpu
 
     with torch.inference_mode():
         linear = linear_tm_gpu(hdr, gamma=1.0)
-        fused = process_batch_gpu(hdr, segmenter)
-
+    fused, clahe, mask, stages, wall_ms = _run_rmvaes(hdr, segmenter)
     files = {
         "linear_image": image_dir / f"{stem}_linear.png",
+        "clahe_image": image_dir / f"{stem}_clahe.png",
+        "mask_image": image_dir / f"{stem}_mask.png",
         "fused_image": image_dir / f"{stem}_rmvaes.png",
     }
     written = {
         "linear_image": _tensor_bgr(linear[0]),
+        "clahe_image": _tensor_bgr(clahe[0]),
+        "mask_image": _mask_display(mask[0]),
         "fused_image": _tensor_bgr(fused[0]),
     }
     for key, dest in files.items():
         cv2.imwrite(str(dest), written[key])
-    return {key: dest.relative_to(OUTPUT_DIR).as_posix() for key, dest in files.items()}
+    names = {key: dest.relative_to(OUTPUT_DIR).as_posix() for key, dest in files.items()}
+    return names, stages, wall_ms
 
 
 def _write_page_view(source: Path, predictions: list[dict[str, Any]], dest: Path) -> None:
@@ -197,8 +248,13 @@ def write_page_views(record: dict[str, Any]) -> dict[str, str]:
             A side is omitted when its full image is missing.
     """
     sides = (
-        ("linear_image", "pred_linear", "linear_view", "_linear_view.jpg"),
-        ("fused_image", "pred_fused", "fused_view", "_rmvaes_view.jpg"),
+        ("linear_image", None, "hdr_view", "_hdr_view.jpg"),
+        ("linear_image", None, "linear_view", "_linear_view.jpg"),
+        ("linear_image", "pred_linear", "linear_det", "_linear_det.jpg"),
+        ("clahe_image", None, "clahe_view", "_clahe_view.jpg"),
+        ("mask_image", None, "mask_view", "_mask_view.jpg"),
+        ("fused_image", None, "fused_view", "_fused_view.jpg"),
+        ("fused_image", "pred_fused", "fused_det", "_rmvaes_det.jpg"),
     )
     written: dict[str, str] = {}
     for image_key, pred_key, out_key, suffix in sides:
@@ -209,7 +265,8 @@ def write_page_views(record: dict[str, Any]) -> dict[str, str]:
         if not source.is_file():
             continue
         dest = OUTPUT_DIR / "images" / f"{record['id']}{suffix}"
-        _write_page_view(source, list(record.get(pred_key) or []), dest)
+        boxes = list(record.get(pred_key) or []) if pred_key else []
+        _write_page_view(source, boxes, dest)
         written[out_key] = dest.relative_to(OUTPUT_DIR).as_posix()
     return written
 
@@ -252,12 +309,19 @@ def export_frames(
     conf = float(config.get("conf", 0.25))
     image_dir = OUTPUT_DIR / "images"
     image_dir.mkdir(parents=True, exist_ok=True)
+    if device.type == "cuda" and selected:
+        from main_gpu import process_batch_gpu
+
+        warm_hdr, _warm_scale = load_rod_frame(selected[0])
+        process_batch_gpu(warm_hdr.unsqueeze(0).to(device), segmenter)
 
     records: list[dict[str, Any]] = []
+    walls: list[float] = []
+    stage_samples: dict[str, list[float]] = {label: [] for label in _STAGE_LABELS}
     for index, path in enumerate(selected, start=1):
         _report(on_progress, index - 1, steps, f"第 {index} / {len(selected)} 張 {path.stem}")
         hdr, scale = load_rod_frame(path)
-        names = _save_pair(hdr.unsqueeze(0).to(device), segmenter, image_dir, path.stem)
+        names, stages, wall_ms = _save_pair(hdr.unsqueeze(0).to(device), segmenter, image_dir, path.stem)
         linear_path = OUTPUT_DIR / names["linear_image"]
         fused_path = OUTPUT_DIR / names["fused_image"]
         record = {
@@ -273,15 +337,68 @@ def export_frames(
                 detector, fused_path, conf, predict_device, map_names=False
             ),
         }
+        if wall_ms is not None and wall_ms > 0:
+            record["wall_ms"] = round(float(wall_ms), 2)
+            walls.append(float(wall_ms))
+        for label in _STAGE_LABELS:
+            sample = stages.get(label)
+            if sample is not None and float(sample) > 0:
+                stage_samples[label].append(float(sample))
         record.update(write_page_views(record))
         records.append(record)
 
-    write_manifest(records, config, available=len(paths), limit=limit, skipped=skipped, conf=conf)
+    write_manifest(
+        records,
+        config,
+        available=len(paths),
+        limit=limit,
+        skipped=skipped,
+        conf=conf,
+        latency=_latency_block(walls, stage_samples),
+    )
     print(f"已寫入 {OUTPUT_MANIFEST}")
     done_message = f"完成，共 {len(records)} 張"
     if skipped:
         done_message += f"（另有 {len(skipped)} 張尺寸不符已略過）"
     _report(on_progress, steps, steps, done_message)
+
+
+def _latency_block(walls: list[float], stage_samples: dict[str, list[float]]) -> dict[str, Any] | None:
+    """Summarize this run's preprocess times for the page chart.
+
+    Args:
+        walls: End-to-end RM-VAES times, one per frame.
+        stage_samples: Per-stage times. Stages with no samples are omitted.
+
+    Returns:
+        latency: P50, P99, and stage rows, or ``None`` when nothing was timed.
+    """
+    if not walls:
+        return None
+    stages = [
+        {
+            "name": "RM-VAES",
+            "p50_ms": round(_percentile(walls, 0.50), 2),
+            "p99_ms": round(_percentile(walls, 0.99), 2),
+        }
+    ]
+    for label in _STAGE_LABELS:
+        samples = stage_samples.get(label) or []
+        if not samples:
+            continue
+        stages.append(
+            {
+                "name": label,
+                "p50_ms": round(_percentile(samples, 0.50), 2),
+                "p99_ms": round(_percentile(samples, 0.99), 2),
+            }
+        )
+    return {
+        "n": len(walls),
+        "p50_ms": stages[0]["p50_ms"],
+        "p99_ms": stages[0]["p99_ms"],
+        "stages": stages,
+    }
 
 
 def write_manifest(
@@ -291,6 +408,7 @@ def write_manifest(
     limit: int,
     skipped: list[str],
     conf: float,
+    latency: dict[str, Any] | None = None,
 ) -> None:
     """Write the application manifest.
 
@@ -318,6 +436,7 @@ def write_manifest(
             "rod_images": config.get("rod_images"),
             "detector_weights": config.get("detector_weights"),
             "detector": Path(str(config.get("detector_weights", ""))).name,
+            "latency": latency,
         },
         "images": records,
     }

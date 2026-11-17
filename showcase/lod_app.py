@@ -2,7 +2,8 @@
 
 Opening the page shows the last manifest. Pressing 「開始測試」 runs the same
 export as ``showcase/export_lod.py`` and refreshes the tables, chart, and images.
-Run from the repository root:
+The page itself is the Vite app served by ``showcase.server``. Run from the
+repository root:
 
     uv run python showcase/lod_app.py
 """
@@ -53,6 +54,9 @@ FALLBACK_COLOR = (120, 120, 120)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 PLACEHOLDER_COLOR = (18, 32, 28)
 THUMB_HEIGHT = 180
+INPUT_IMAGE_HEIGHT = 132
+MID_IMAGE_HEIGHT = 88
+DET_IMAGE_HEIGHT = 196
 PAGE_VIEW_HEIGHT = 360
 _JPEG_QUALITY = 90
 ARROW_HTML = (
@@ -362,19 +366,19 @@ def format_percent(value: float | None) -> str:
     return f"{float(value) * 100:.1f}%"
 
 
-def format_delta(left: float | None, right: float | None) -> str:
-    """Format ours minus rgb-dark in percentage points.
+def format_delta(reference: float | None, candidate: float | None) -> str:
+    """Format candidate minus reference in percentage points.
 
     Args:
-        left: rgb-dark metric in ``[0, 1]``.
-        right: ours metric in ``[0, 1]``.
+        reference: SCI++ metric in ``[0, 1]``, or ``None`` when it was not run.
+        candidate: Ours L-R metric in ``[0, 1]``.
 
     Returns:
         text: Signed one-decimal percentage-point difference, or an em dash.
     """
-    if left is None or right is None:
+    if reference is None or candidate is None:
         return "—"
-    difference = (float(right) - float(left)) * 100.0
+    difference = (float(candidate) - float(reference)) * 100.0
     sign = "+" if difference >= 0 else ""
     return f"{sign}{difference:.1f}%"
 
@@ -396,113 +400,183 @@ def read_chart(path: Path | None) -> np.ndarray | None:
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
 
-def _resource_cell(value: float | None, suffix: str, digits: int) -> str:
-    """Format one hardware-usage number.
+def _higher_flags(*values: float | None) -> list[bool]:
+    """Mark the unique maximum in a row.
 
     Args:
-        value: Measured average, or ``None`` when the sensor was unavailable.
-        suffix: Unit appended after the number.
-        digits: Digits after the decimal point.
+        values: Scores for one metric. ``None`` means that method has no number.
 
     Returns:
-        text: Formatted value, or an em dash.
+        flags: One boolean per value. Ties and a row with a single number stay unmarked.
     """
-    if value is None:
-        return "—"
-    return f"{float(value):.{digits}f}{suffix}"
+    present = [(index, float(value)) for index, value in enumerate(values) if value is not None]
+    flags = [False] * len(values)
+    if len(present) < 2:
+        return flags
+    best = max(score for _index, score in present)
+    winners = [index for index, score in present if score == best]
+    if len(winners) == 1:
+        flags[winners[0]] = True
+    return flags
 
 
-def resource_panel(protocol: dict[str, Any]) -> str:
-    """Build the peak-memory table for this preprocessing process.
+def _metric_cell(text: str, higher: bool, style: str) -> str:
+    """Render one numeric cell, coloring a unique best value red.
 
     Args:
-        protocol: Manifest protocol block.
+        text: Already formatted number.
+        higher: Whether this cell is the unique maximum in its row.
+        style: CSS shared by numeric cells.
 
     Returns:
-        html: This process's peak GPU memory only.
+        html: A table cell.
     """
-    latency = protocol.get("latency") or {}
-    resources = latency.get("resources") or {}
-    cell = "padding:6px 8px;border-bottom:1px solid #e5e7eb;white-space:nowrap"
-    number = f"{cell};text-align:right;font-variant-numeric:tabular-nums"
-    peak = _resource_cell(resources.get("peak_vram_mb"), " MB", 1)
-    return f"""
-    <h3 style="margin:0 0 8px">硬體資源</h3>
-    <table style="border-collapse:collapse;font-size:15px">
-      <thead>
-        <tr>
-          <th style="{cell};text-align:left">項目</th>
-          <th style="{number}">本程式峰值</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td style="{cell}">峰值顯存</td>
-          <td style="{number}">{peak}</td>
-        </tr>
-      </tbody>
-    </table>
-    """
+    if higher:
+        text = f'<span style="color:#DC2626;font-weight:600">{text}</span>'
+    return f'<td style="{style}">{text}</td>'
 
 
 def _score_cell(value: float | None, higher: bool, style: str) -> str:
-    """Render one score, coloring it when it is the higher side.
+    """Render one 0–1 score as a percentage.
 
     Args:
         value: Score in ``[0, 1]``, or ``None``.
-        higher: Whether this side is strictly above the other.
+        higher: Whether this side is the unique maximum.
         style: CSS shared by numeric cells.
 
     Returns:
         html: A table cell. The higher score is red.
     """
-    text = format_percent(value)
-    if higher:
-        text = f'<span style="color:#DC2626;font-weight:600">{text}</span>'
-    return f'<td style="{style}">{text}</td>'
+    return _metric_cell(format_percent(value), higher, style)
+
+
+def _fps_number(value: float | None) -> str:
+    """Format frames per second.
+
+    Args:
+        value: Frames per second, or ``None``.
+
+    Returns:
+        text: One decimal, or an em dash.
+    """
+    if value is None:
+        return "—"
+    return f"{float(value):.1f}"
+
+
+def _fps_delta(reference: float | None, candidate: float | None) -> str:
+    """Format Ours L-R FPS minus SCI++ FPS.
+
+    Args:
+        reference: SCI++ frames per second, or ``None``.
+        candidate: Ours L-R frames per second, or ``None``.
+
+    Returns:
+        text: Signed one-decimal difference, or an em dash.
+    """
+    if reference is None or candidate is None:
+        return "—"
+    difference = float(candidate) - float(reference)
+    sign = "+" if difference >= 0 else ""
+    return f"{sign}{difference:.1f}"
+
+
+def _optional_float(value: Any) -> float | None:
+    """Coerce a manifest number, treating missing and non-positive values as absent.
+
+    Args:
+        value: Raw protocol field.
+
+    Returns:
+        number: A positive float, or ``None``.
+    """
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number <= 0:
+        return None
+    return number
+
+
+def _method_fps(protocol: dict[str, Any]) -> tuple[float | None, float | None, float | None]:
+    """Read baseline, SCI++, and Ours L-R frames per second.
+
+    Ours falls back to the median preprocess time when the manifest has no
+    explicit FPS field. Baseline and SCI++ stay empty until a run records them.
+
+    Args:
+        protocol: Manifest protocol block.
+
+    Returns:
+        fps: Baseline, SCI++, and Ours L-R, each or ``None``.
+    """
+    latency = protocol.get("latency") or {}
+    ours = _optional_float(protocol.get("fps_ours"))
+    if ours is None:
+        milliseconds = _optional_float(latency.get("p50_ms"))
+        if milliseconds is not None:
+            ours = 1000.0 / milliseconds
+    return _optional_float(protocol.get("fps_baseline")), _optional_float(protocol.get("fps_sci")), ours
 
 
 def metrics_panel(protocol: dict[str, Any]) -> str:
     """Build the detector comparison table.
 
     Args:
-        protocol: Manifest protocol block.
+        protocol: Manifest protocol block. SCI++ keys are optional.
 
     Returns:
-        html: Precision, recall, F1, and mAP. The higher value in each row is red.
+        html: Precision, recall, F1, mAP, and FPS. The unique best value in
+        each row is red. The last column is Ours L-R minus SCI++.
     """
     rows = (
-        ("Precision", "precision_left", "precision_right"),
-        ("Recall", "recall_left", "recall_right"),
-        ("F1", "f1_left", "f1_right"),
-        ("mAP50", "map50_left", "map50_right"),
-        ("mAP50-95", "map50_95_left", "map50_95_right"),
+        ("Precision", "precision_left", "precision_sci", "precision_right"),
+        ("Recall", "recall_left", "recall_sci", "recall_right"),
+        ("F1", "f1_left", "f1_sci", "f1_right"),
+        ("mAP50", "map50_left", "map50_sci", "map50_right"),
+        ("mAP50-95", "map50_95_left", "map50_95_sci", "map50_95_right"),
     )
     cell = "padding:6px 8px;border-bottom:1px solid #e5e7eb;white-space:nowrap"
     number = f"{cell};text-align:right;font-variant-numeric:tabular-nums"
     body = []
-    for label, left_key, right_key in rows:
-        left = protocol.get(left_key)
-        right = protocol.get(right_key)
-        left_higher = left is not None and right is not None and float(left) > float(right)
-        right_higher = left is not None and right is not None and float(right) > float(left)
+    for label, base_key, sci_key, ours_key in rows:
+        baseline = protocol.get(base_key)
+        sci = protocol.get(sci_key)
+        ours = protocol.get(ours_key)
+        flags = _higher_flags(baseline, sci, ours)
         body.append(
             "<tr>"
             f"<td style=\"{cell}\">{label}</td>"
-            f"{_score_cell(left, left_higher, number)}"
-            f"{_score_cell(right, right_higher, number)}"
-            f"<td style=\"{number}\">{format_delta(left, right)}</td>"
+            f"{_score_cell(baseline, flags[0], number)}"
+            f"{_score_cell(sci, flags[1], number)}"
+            f"{_score_cell(ours, flags[2], number)}"
+            f"<td style=\"{number}\">{format_delta(sci, ours)}</td>"
             "</tr>"
         )
+    baseline_fps, sci_fps, ours_fps = _method_fps(protocol)
+    fps_flags = _higher_flags(baseline_fps, sci_fps, ours_fps)
+    body.append(
+        "<tr>"
+        f"<td style=\"{cell}\">FPS</td>"
+        f"{_metric_cell(_fps_number(baseline_fps), fps_flags[0], number)}"
+        f"{_metric_cell(_fps_number(sci_fps), fps_flags[1], number)}"
+        f"{_metric_cell(_fps_number(ours_fps), fps_flags[2], number)}"
+        f"<td style=\"{number}\">{_fps_delta(sci_fps, ours_fps)}</td>"
+        "</tr>"
+    )
     return f"""
     <h3 style="margin:0 0 8px">測試表現</h3>
     <table style="border-collapse:collapse;font-size:15px">
       <thead>
         <tr>
           <th style="{cell};text-align:left">指標</th>
-          <th style="{number}">rgb-dark</th>
-          <th style="{number}">ours</th>
-          <th style="{number}">差值</th>
+          <th style="{number}">baseline</th>
+          <th style="{number}">SCI++</th>
+          <th style="{number}">Ours L-R</th>
+          <th style="{number}">差值 (vs. SCI++)</th>
         </tr>
       </thead>
       <tbody>
@@ -557,19 +631,79 @@ class ShowcaseView:
 
 
 class Shown(NamedTuple):
-    """One case laid out as the before and after flow."""
+    """One case laid out across the baseline, SCI++, and RM-VAES flows."""
 
     index: int
-    left_in: str | np.ndarray
+    hdr: str | np.ndarray
+    isp: str | np.ndarray
     left_det: str | np.ndarray
     left_stats: str
-    hdr: str | np.ndarray
     clahe: str | np.ndarray
     mask: str | np.ndarray
+    fused: str | np.ndarray
     right_det: str | np.ndarray
     right_stats: str
     timing: str
     case_id: str
+
+
+_CHIP_TONE = {
+    "green": "background:#dcfce7;color:#14532d;border:1px solid #86efac",
+    "red": "background:#fee2e2;color:#991b1b;border:1px solid #fca5a5",
+    "amber": "background:#fef3c7;color:#92400e;border:1px solid #fcd34d",
+    "slate": "background:#f1f5f9;color:#334155;border:1px solid #cbd5e1",
+}
+
+
+def stage_chip(text: str, tone: str) -> str:
+    """Render one pipeline stage name as a colored chip.
+
+    Args:
+        text: Label. May contain a subscript tag.
+        tone: One of ``green``, ``red``, ``amber``, or ``slate``.
+
+    Returns:
+        html: Centered chip.
+    """
+    style = _CHIP_TONE[tone]
+    return (
+        '<div style="text-align:center;margin:0 0 4px">'
+        f'<span style="display:inline-block;padding:4px 10px;border-radius:8px;'
+        f'font-size:13px;font-weight:700;{style}">{text}</span></div>'
+    )
+
+
+def lane_classes(column: int, *extra: str) -> list[str]:
+    """Return the classes that place one stage in a comparison lane.
+
+    Args:
+        column: Lane number. ``1`` is baseline, ``2`` is SCI++, ``3`` is Ours L-R.
+        extra: Additional classes, such as an image-size marker.
+
+    Returns:
+        classes: Shared lane class, the column marker, then ``extra``.
+    """
+    return ["lane", f"lane-{column}", *extra]
+
+
+def unavailable_stage(message: str, height: int = THUMB_HEIGHT) -> np.ndarray:
+    """Draw a stand-in for a stage that has no image yet.
+
+    Args:
+        message: Short reason, drawn in the middle of the canvas.
+        height: Canvas height in pixels.
+
+    Returns:
+        image: RGB uint8 canvas.
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    canvas = np.full((height, 480, 3), 244, dtype=np.uint8)
+    image = Image.fromarray(canvas)
+    font_path = Path(r"C:\Windows\Fonts\msjh.ttc")
+    font = ImageFont.truetype(str(font_path), 18) if font_path.is_file() else ImageFont.load_default()
+    ImageDraw.Draw(image).text((36, max(8, (height - 24) // 2)), message, fill=(90, 90, 90), font=font)
+    return np.asarray(image)
 
 
 def missing_stage() -> np.ndarray:
@@ -578,14 +712,7 @@ def missing_stage() -> np.ndarray:
     Returns:
         image: Small RGB canvas telling the reader to start a test.
     """
-    from PIL import Image, ImageDraw, ImageFont
-
-    canvas = np.full((THUMB_HEIGHT, 280, 3), 244, dtype=np.uint8)
-    image = Image.fromarray(canvas)
-    font_path = Path(r"C:\Windows\Fonts\msjh.ttc")
-    font = ImageFont.truetype(str(font_path), 18) if font_path.is_file() else ImageFont.load_default()
-    ImageDraw.Draw(image).text((36, 58), "開始測試後顯示", fill=(90, 90, 90), font=font)
-    return np.asarray(image)
+    return unavailable_stage("開始測試後顯示")
 
 
 def _class_counts(boxes: list[dict[str, Any]]) -> dict[str, int]:
@@ -657,7 +784,10 @@ def write_lod_page_views(
         ("left_image", "pred_left", "left_det_view", "_left_det.jpg"),
         ("clahe_image", None, "clahe_view", "_clahe_view.jpg"),
         ("mask_image", None, "mask_view", "_mask_view.jpg"),
+        ("right_image", None, "fused_view", "_fused_view.jpg"),
         ("right_image", "pred_right", "right_det_view", "_right_det.jpg"),
+        ("sci_image", None, "sci_view", "_sci_view.jpg"),
+        ("sci_image", "pred_sci", "sci_det_view", "_sci_det.jpg"),
     )
     written: dict[str, str] = {}
     image_dir = manifest_dir / "images"
@@ -755,6 +885,28 @@ def stage_image(record: dict[str, Any], key: str, manifest_dir: Path) -> np.ndar
     return read_rgb(path, [])
 
 
+def preview_image(path: Path) -> np.ndarray:
+    """Resize one saved image to the height used by the comparison page.
+
+    Args:
+        path: Full-size image. HDR files may be 16-bit.
+
+    Returns:
+        image: RGB uint8 preview, or the missing-stage stand-in.
+    """
+    if not path.is_file():
+        return missing_stage()
+    loaded = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    if loaded is None:
+        return missing_stage()
+    rgb = to_rgb_uint8(loaded)
+    height, width = rgb.shape[:2]
+    if height <= 0 or width <= 0:
+        return missing_stage()
+    view_width = max(1, int(round(width * (PAGE_VIEW_HEIGHT / height))))
+    return cv2.resize(rgb, (view_width, PAGE_VIEW_HEIGHT), interpolation=cv2.INTER_AREA)
+
+
 def timing_text(record: dict[str, Any]) -> str:
     """Format this image's measured preprocess time and the FPS it implies.
 
@@ -808,18 +960,31 @@ def build_demo() -> gr.Blocks:
         default_limit = min(default_limit, available)
 
     def show(index: int) -> Shown:
-        """Return the before and after flow for one manifest index.
+        """Return the three pipelines for one manifest index.
 
         Args:
             index: Image index. Values outside the list wrap around.
 
         Returns:
-            frame: Thumbnails, GT and prediction lists, and this image's time.
+            frame: Shared RAW and ISP frames, both detection views, and the RM-VAES branches.
         """
         blank = placeholder([])
         if not view.images:
             empty = stats_html([], [])
-            return Shown(0, blank, blank, empty, blank, blank, blank, blank, empty, "沒有影像", "")
+            return Shown(
+                0,
+                blank,
+                blank,
+                blank,
+                empty,
+                blank,
+                blank,
+                blank,
+                blank,
+                empty,
+                "沒有影像",
+                "",
+            )
         resolved = index % len(view.images)
         record = view.images[resolved]
         case_id = str(record["id"])
@@ -842,14 +1007,31 @@ def build_demo() -> gr.Blocks:
                 return missing_stage()
             return str(path)
 
+        def fused_file() -> str | np.ndarray:
+            """Return the merged RM-VAES frame, resizing the source when no JPEG exists.
+
+            Returns:
+                image: Prebuilt JPEG path, or a resized copy of ``right_image``.
+            """
+            name = record.get("fused_view")
+            if name:
+                path = view.manifest_dir / str(name)
+                if path.is_file():
+                    return str(path)
+            relative = record.get("right_image")
+            if not relative:
+                return missing_stage()
+            return preview_image(view.manifest_dir / str(relative))
+
         return Shown(
             resolved,
+            page_file("hdr_view"),
             page_file("left_in_view"),
             page_file("left_det_view"),
             stats_html(gt, list(record.get("pred_left", []))),
-            page_file("hdr_view"),
             page_file("clahe_view"),
             page_file("mask_view"),
+            fused_file(),
             page_file("right_det_view"),
             stats_html(gt, list(record.get("pred_right", []))),
             timing_text(record),
@@ -863,8 +1045,10 @@ def build_demo() -> gr.Blocks:
             text: Pipeline description plus where the pictures came from.
         """
         return (
-            "左側是夜間 LDR 加上以 rgb-dark 微調的權重；"
-            "右側是 HDR 經過 RM-VAES，再加上以 ours 微調的權重。"
+            "三條流程都從 16-bit RAW 開始。"
+            "baseline 經 ISP 後用 rgb-dark 微調權重偵測；"
+            "SCI++ 在 ISP 之後還有增強模型，這段尚未匯出；"
+            "Ours L-R 走 RM-VAES，偵測器用 ours 微調權重。"
             f"信心閾值 {view.conf}（固定）。{source_line(view.document)}"
         )
 
@@ -889,7 +1073,7 @@ def build_demo() -> gr.Blocks:
             button_interactive: Whether 「開始測試」 accepts another click.
 
         Returns:
-            payload: Status, header, tables, chart, the before/after flow,
+            payload: Status, header, metrics, chart, the three flows,
             dropdown, index, and the button.
         """
         frame = show(index)
@@ -897,14 +1081,17 @@ def build_demo() -> gr.Blocks:
             status_text,
             intro_text(),
             metrics_panel(view.protocol),
-            resource_panel(view.protocol),
             read_chart(view.chart_path),
-            frame.left_in,
+            frame.hdr,
+            frame.isp,
             frame.left_det,
             frame.left_stats,
             frame.hdr,
+            frame.isp,
+            frame.hdr,
             frame.clahe,
             frame.mask,
+            frame.fused,
             frame.right_det,
             frame.right_stats,
             frame.timing,
@@ -918,10 +1105,12 @@ def build_demo() -> gr.Blocks:
     image_args = {
         "type": "numpy",
         "interactive": False,
-        "height": THUMB_HEIGHT,
         "buttons": ["fullscreen"],
         "show_label": False,
     }
+    input_args = {**image_args, "height": INPUT_IMAGE_HEIGHT}
+    mid_args = {**image_args, "height": MID_IMAGE_HEIGHT}
+    det_args = {**image_args, "height": DET_IMAGE_HEIGHT}
 
     def start_test(limit: float | None, progress: gr.Progress = gr.Progress()) -> tuple[Any, ...]:
         """Run the export for the requested number of pairs and refresh the page.
@@ -976,68 +1165,138 @@ def build_demo() -> gr.Blocks:
                 )
                 run_button = gr.Button("開始測試", variant="primary", scale=1, min_width=140)
                 status = gr.Markdown(opened[0])
+        gr.HTML('<h2 style="text-align:center;margin:8px 0 4px">視覺化比較</h2>')
+        with gr.Column(elem_id="compare-board"):
+            sci_mid = unavailable_stage("尚未匯出", MID_IMAGE_HEIGHT)
+            sci_det_pending = unavailable_stage("尚未匯出", DET_IMAGE_HEIGHT)
+            branch_labels = (
+                '<div class="branch-labels">'
+                f'<div>{stage_chip("I<sub>CLAHE</sub>", "red")}</div>'
+                f'<div>{stage_chip("Mask<sub>dark</sub>", "red")}</div>'
+                "</div>"
+            )
+
+            def align_row() -> gr.Row:
+                """Open one horizontal band shared by the three pipelines.
+
+                Returns:
+                    row: A nowrap row whose three cells stay on the same line.
+                """
+                return gr.Row(equal_height=True, elem_classes=["align-row"])
+
+            with align_row():
+                gr.HTML('<h3 class="lane-title">baseline</h3>', elem_classes=lane_classes(1))
+                gr.HTML('<h3 class="lane-title">SCI++</h3>', elem_classes=lane_classes(2))
+                gr.HTML('<h3 class="lane-title">Ours L-R</h3>', elem_classes=lane_classes(3))
+            with align_row():
+                gr.HTML(stage_chip("Input 16-bit RAW RGB", "green"), elem_classes=lane_classes(1))
+                gr.HTML(stage_chip("Input 16-bit RAW RGB", "green"), elem_classes=lane_classes(2))
+                gr.HTML(stage_chip("Input 16-bit RAW RGB", "green"), elem_classes=lane_classes(3))
+            with align_row():
+                base_hdr = gr.Image(value=initial.hdr, elem_classes=lane_classes(1, "in-img"), **input_args)
+                sci_hdr = gr.Image(value=initial.hdr, elem_classes=lane_classes(2, "in-img"), **input_args)
+                ours_hdr = gr.Image(value=initial.hdr, elem_classes=lane_classes(3, "in-img"), **input_args)
+            with align_row():
+                gr.HTML(ARROW_HTML, elem_classes=lane_classes(1))
+                gr.HTML(ARROW_HTML, elem_classes=lane_classes(2))
+                gr.HTML(ARROW_HTML, elem_classes=lane_classes(3))
+            with align_row():
+                gr.HTML(stage_chip("ISP", "green"), elem_classes=lane_classes(1))
+                gr.HTML(stage_chip("ISP", "green"), elem_classes=lane_classes(2))
+                gr.HTML(
+                    stage_chip("RM-VAES", "red") + branch_labels,
+                    elem_classes=lane_classes(3),
+                )
+            with align_row():
+                base_isp = gr.Image(value=initial.isp, elem_classes=lane_classes(1, "mid-img"), **mid_args)
+                sci_isp = gr.Image(value=initial.isp, elem_classes=lane_classes(2, "mid-img"), **mid_args)
+                with gr.Row(elem_classes=lane_classes(3, "branch-row")):
+                    clahe_view = gr.Image(value=initial.clahe, elem_classes=["mid-img"], **mid_args)
+                    mask_view = gr.Image(value=initial.mask, elem_classes=["mid-img"], **mid_args)
+            with align_row():
+                gr.HTML(ARROW_HTML, elem_classes=lane_classes(1))
+                gr.HTML(ARROW_HTML, elem_classes=lane_classes(2))
+                gr.HTML(ARROW_HTML, elem_classes=lane_classes(3))
+            with align_row():
+                gr.HTML('<div class="lane-gap"></div>', elem_classes=lane_classes(1))
+                gr.HTML(stage_chip("Enhancement Model", "slate"), elem_classes=lane_classes(2))
+                gr.HTML(stage_chip("Output", "red"), elem_classes=lane_classes(3))
+            with align_row():
+                gr.HTML('<div class="lane-gap"></div>', elem_classes=lane_classes(1))
+                gr.Image(value=sci_mid, elem_classes=lane_classes(2, "mid-img"), **mid_args)
+                fused_view = gr.Image(value=initial.fused, elem_classes=lane_classes(3, "mid-img"), **mid_args)
+            with align_row():
+                gr.HTML(ARROW_HTML, elem_classes=lane_classes(1))
+                gr.HTML(ARROW_HTML, elem_classes=lane_classes(2))
+                gr.HTML(ARROW_HTML, elem_classes=lane_classes(3))
+            with align_row():
+                yolo = f'<div style="{STAGE_LABEL}">YOLO26n</div>'
+                gr.HTML(yolo, elem_classes=lane_classes(1))
+                gr.HTML(yolo, elem_classes=lane_classes(2))
+                gr.HTML(yolo, elem_classes=lane_classes(3))
+            with align_row():
+                gr.HTML(stage_chip("Detection Result", "amber"), elem_classes=lane_classes(1))
+                gr.HTML(stage_chip("Detection Result", "amber"), elem_classes=lane_classes(2))
+                gr.HTML(stage_chip("Detection Result", "amber"), elem_classes=lane_classes(3))
+            with align_row():
+                base_det = gr.Image(
+                    value=initial.left_det,
+                    elem_id="base-det",
+                    elem_classes=lane_classes(1, "det-img"),
+                    **det_args,
+                )
+                gr.Image(
+                    value=sci_det_pending,
+                    elem_id="sci-det",
+                    elem_classes=lane_classes(2, "det-img"),
+                    **det_args,
+                )
+                right_det = gr.Image(
+                    value=initial.right_det,
+                    elem_id="ours-det",
+                    elem_classes=lane_classes(3, "det-img"),
+                    **det_args,
+                )
+            with align_row():
+                base_stats = gr.HTML(initial.left_stats, elem_classes=lane_classes(1))
+                gr.HTML('<div class="lane-gap"></div>', elem_classes=lane_classes(2))
+                with gr.Column(elem_classes=lane_classes(3)):
+                    right_stats = gr.HTML(initial.right_stats)
+                    timing = gr.Markdown(initial.timing)
+        with gr.Column(elem_id="page-nav"):
+            with gr.Row():
+                prev_button = gr.Button("上一張")
+                case = gr.Dropdown(choices=view.ids(), value=initial.case_id or None, label="案例")
+                next_button = gr.Button("下一張")
+        with gr.Column(elem_id="summary-wrap"):
             with gr.Row(equal_height=False, elem_id="summary-row"):
-                with gr.Column(scale=5, min_width=340):
+                with gr.Column(scale=7, min_width=460):
                     metrics = gr.HTML(opened[2])
-                with gr.Column(scale=3, min_width=160):
-                    resource = gr.HTML(opened[3])
-                with gr.Column(scale=6, min_width=260):
+                with gr.Column(scale=5, min_width=260):
                     chart = gr.Image(
-                        value=opened[4],
+                        value=opened[3],
                         label="本次前處理各階段",
                         type="numpy",
                         interactive=False,
                         height=220,
                         buttons=["fullscreen"],
                     )
-        gr.HTML('<h2 style="text-align:center;margin:8px 0 4px">視覺化比較</h2>')
-        with gr.Row(equal_height=False, elem_id="compare-row"):
-            with gr.Column(scale=1, min_width=320, elem_id="before-col"):
-                gr.HTML('<h3 style="text-align:center;margin:0 0 6px">Before</h3>')
-                gr.HTML(f'<div style="{STAGE_LABEL}">LDR Image Input</div>')
-                left_input = gr.Image(value=initial.left_in, **image_args)
-                gr.HTML(ARROW_HTML)
-                with gr.Row(elem_id="left-det-row"):
-                    with gr.Column(scale=2, min_width=120):
-                        left_stats = gr.HTML(initial.left_stats)
-                    with gr.Column(scale=5, min_width=180):
-                        gr.HTML(f'<div style="{STAGE_LABEL}">Object Detection</div>')
-                        left_det = gr.Image(value=initial.left_det, elem_id="left-det", **image_args)
-            with gr.Column(scale=1, min_width=360, elem_id="after-col"):
-                gr.HTML('<h3 style="text-align:center;margin:0 0 6px">After</h3>')
-                gr.HTML(f'<div style="{STAGE_LABEL}">HDR RAW Image Input</div>')
-                hdr_input = gr.Image(value=initial.hdr, **image_args)
-                with gr.Row():
-                    with gr.Column(min_width=140):
-                        gr.HTML(f'<div style="{STAGE_LABEL}">I<sub>CLAHE</sub></div>')
-                        clahe_view = gr.Image(value=initial.clahe, **image_args)
-                    with gr.Column(min_width=140):
-                        gr.HTML(f'<div style="{STAGE_LABEL}">Mask<sub>dark</sub></div>')
-                        mask_view = gr.Image(value=initial.mask, **image_args)
-                gr.HTML(ARROW_HTML)
-                with gr.Row(elem_id="right-det-row"):
-                    with gr.Column(scale=2, min_width=120):
-                        right_stats = gr.HTML(initial.right_stats)
-                    with gr.Column(scale=5, min_width=180):
-                        gr.HTML(f'<div style="{STAGE_LABEL}">Object Detection</div>')
-                        right_det = gr.Image(value=initial.right_det, elem_id="right-det", **image_args)
-                timing = gr.Markdown(initial.timing)
         with gr.Column(elem_id="page-foot"):
-            with gr.Row():
-                prev_button = gr.Button("上一張")
-                case = gr.Dropdown(choices=view.ids(), value=initial.case_id or None, label="案例")
-                next_button = gr.Button("下一張")
             with gr.Accordion("資料路徑", open=False):
                 gr.Markdown(path_panel(view.config))
         index = gr.State(initial.index)
         view_outputs = [
             index,
-            left_input,
-            left_det,
-            left_stats,
-            hdr_input,
+            base_hdr,
+            base_isp,
+            base_det,
+            base_stats,
+            sci_hdr,
+            sci_isp,
+            ours_hdr,
             clahe_view,
             mask_view,
+            fused_view,
             right_det,
             right_stats,
             timing,
@@ -1046,14 +1305,17 @@ def build_demo() -> gr.Blocks:
             status,
             intro,
             metrics,
-            resource,
             chart,
-            left_input,
-            left_det,
-            left_stats,
-            hdr_input,
+            base_hdr,
+            base_isp,
+            base_det,
+            base_stats,
+            sci_hdr,
+            sci_isp,
+            ours_hdr,
             clahe_view,
             mask_view,
+            fused_view,
             right_det,
             right_stats,
             timing,
@@ -1066,7 +1328,7 @@ def build_demo() -> gr.Blocks:
             """Flatten one frame into the components the pager updates.
 
             Args:
-                frame: Before and after thumbnails for one case.
+                frame: The three pipelines for one case.
                 with_case: Include the dropdown value. The dropdown handler omits it.
 
             Returns:
@@ -1074,12 +1336,16 @@ def build_demo() -> gr.Blocks:
             """
             values: tuple[Any, ...] = (
                 frame.index,
-                frame.left_in,
+                frame.hdr,
+                frame.isp,
                 frame.left_det,
                 frame.left_stats,
                 frame.hdr,
+                frame.isp,
+                frame.hdr,
                 frame.clahe,
                 frame.mask,
+                frame.fused,
                 frame.right_det,
                 frame.right_stats,
                 frame.timing,
@@ -1197,31 +1463,10 @@ def pair_count_js(ceiling: int) -> str:
 
 
 def main() -> None:
-    """Launch the comparison page."""
-    ceiling = max(1, paired_image_count(load_config()))
-    build_demo().launch(
-        allowed_paths=[str(OUTPUT_DIR)],
-        css=(
-            ".gradio-container .main { max-width: 100% !important; }"
-            "#page-head, #page-foot { max-width: 1080px !important; width: 100% !important; margin-left: auto !important; margin-right: auto !important; }"
-            "#summary-row { flex-wrap: nowrap !important; align-items: flex-start !important; }"
-            "#compare-row { flex-wrap: nowrap !important; align-items: stretch !important; justify-content: center !important; gap: 0 !important; }"
-            "#compare-row > div { flex: 0 1 470px !important; max-width: 470px !important; }"
-            "#before-col { border-right: 2px solid #94a3b8 !important; padding-right: 64px !important; }"
-            "#after-col { padding-left: 64px !important; }"
-            ".flow-arrow { display: flex; justify-content: center; margin: 8px 0; }"
-            ".flow-arrow svg { display: block; }"
-            "#left-det-row, #right-det-row { align-items: stretch !important; }"
-            ".det-stats { height: 180px; overflow: auto; font-size: 13px; line-height: 1.35; }"
-            "#compare-row .image-container, #compare-row .image-container > button { width: 100% !important; }"
-            "#compare-row img { width: 100% !important; height: auto !important; max-height: 180px !important; object-fit: contain !important; }"
-            "#left-det, #right-det { height: 180px !important; }"
-            "#left-det .image-container, #right-det .image-container,"
-            "#left-det img, #right-det img { height: 180px !important; max-height: 180px !important; "
-            "object-fit: contain !important; }"
-        ),
-        js=pair_count_js(ceiling),
-    )
+    """Serve the LOD comparison page on port 7860."""
+    import uvicorn
+
+    uvicorn.run("showcase.server:app", host="127.0.0.1", port=7860, reload=False)
 
 
 if __name__ == "__main__":
