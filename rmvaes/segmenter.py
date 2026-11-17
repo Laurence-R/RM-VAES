@@ -200,8 +200,13 @@ class _SegmenterEngine:
         self.dynamic = dynamic
         self.input_name = input_name
         self.output_name = output_name
-        self.input = torch.empty(input_shape, dtype=input_dtype, device=device)
-        self.output = torch.empty(output_shape, dtype=output_dtype, device=device)
+        # Buffers must be normal tensors: the engine may be built under
+        # inference_mode on one thread and fed from the mask-branch thread,
+        # where inference_mode (thread-local) is off and in-place copies into
+        # inference tensors are rejected.
+        with torch.inference_mode(False):
+            self.input = torch.empty(input_shape, dtype=input_dtype, device=device)
+            self.output = torch.empty(output_shape, dtype=output_dtype, device=device)
 
     def infer(self, image: torch.Tensor) -> torch.Tensor:
         """Enqueue one letterboxed image on the current CUDA stream.
@@ -222,8 +227,9 @@ class _SegmenterEngine:
             if not self.dynamic or not self.context.set_input_shape(self.input_name, tuple(image.shape)):
                 raise RuntimeError(f"engine 輸入形狀 {tuple(self.input.shape)}，收到 {tuple(image.shape)}。")
             out_shape = tuple(self.context.get_tensor_shape(self.output_name))
-            self.input = torch.empty(tuple(image.shape), dtype=self.input.dtype, device=self.input.device)
-            self.output = torch.empty(out_shape, dtype=self.output.dtype, device=self.output.device)
+            with torch.inference_mode(False):
+                self.input = torch.empty(tuple(image.shape), dtype=self.input.dtype, device=self.input.device)
+                self.output = torch.empty(out_shape, dtype=self.output.dtype, device=self.output.device)
         self.input.copy_(image)
         self.context.set_tensor_address(self.input_name, int(self.input.data_ptr()))
         self.context.set_tensor_address(self.output_name, int(self.output.data_ptr()))
