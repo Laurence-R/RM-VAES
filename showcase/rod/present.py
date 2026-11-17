@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from rmvaes.config import REALTIME_BUDGET_MS
 from rmvaes.datasets.rod import list_rod_files
 from rmvaes.paths import resolve_repo_path
 from showcase.common.manifest import load_json
@@ -79,6 +80,59 @@ def _case(record: dict[str, Any]) -> dict[str, Any]:
         "linearStats": tally(record.get("pred_linear"), map_names=False),
         "fusedStats": tally(record.get("pred_fused"), map_names=False),
         "timing": timing_line(record.get("wall_ms")),
+        "wallMs": record.get("wall_ms"),
+    }
+
+
+FEATURED_LIMIT = 12
+
+
+def _featured(cases: list[dict[str, Any]]) -> list[int]:
+    """Frames where RM-VAES lets the detector see the most extra objects.
+
+    Args:
+        cases: Packed frames.
+
+    Returns:
+        indices: At most :data:`FEATURED_LIMIT` frame indices, biggest gain first.
+    """
+    gains = []
+    for index, case in enumerate(cases):
+        gain = case["fusedStats"]["total"] - case["linearStats"]["total"]
+        if gain > 0:
+            gains.append((-gain, index))
+    return [index for _gain, index in sorted(gains)[:FEATURED_LIMIT]]
+
+
+def _headline(protocol: dict[str, Any], cases: list[dict[str, Any]], detector: str) -> dict[str, Any]:
+    """Raw numbers for the summary cards.
+
+    ROD has no labels, so the comparison is detections per frame, not accuracy.
+
+    Args:
+        protocol: Manifest protocol block.
+        cases: Packed frames.
+        detector: Detector file name.
+
+    Returns:
+        headline: Frame count, detection totals, frames with more detections, latency.
+    """
+    latency = protocol.get("latency") or {}
+    linear = sum(case["linearStats"]["total"] for case in cases)
+    fused = sum(case["fusedStats"]["total"] for case in cases)
+    return {
+        "n": len(cases),
+        "linearTotal": linear,
+        "fusedTotal": fused,
+        "moreFrames": sum(case["fusedStats"]["total"] > case["linearStats"]["total"] for case in cases),
+        "fewerFrames": sum(case["fusedStats"]["total"] < case["linearStats"]["total"] for case in cases),
+        "p50Ms": latency.get("p50_ms"),
+        "p99Ms": latency.get("p99_ms"),
+        "budgetMs": REALTIME_BUDGET_MS,
+        "width": protocol.get("width"),
+        "height": protocol.get("height"),
+        "detector": detector,
+        "conf": protocol.get("conf"),
     }
 
 
@@ -103,6 +157,8 @@ def _empty(config: dict[str, Any], available: int, status: str) -> dict[str, Any
         "conf": float(config.get("conf", 0.25)),
         "latency": None,
         "paths": _paths(config),
+        "headline": None,
+        "featured": [],
         "cases": [],
     }
 
@@ -142,7 +198,10 @@ def build() -> dict[str, Any]:
         limit = int(stored_limit) if stored_limit else min(available or 1, 1)
     except (TypeError, ValueError):
         limit = 1
+    cases = [_case(record) for record in images]
     return {
+        "headline": _headline(protocol, cases, detector),
+        "featured": _featured(cases),
         "ok": True,
         "status": status,
         "intro": (
@@ -156,5 +215,5 @@ def build() -> dict[str, Any]:
         "conf": conf,
         "latency": latency_panel(document, OUTPUT_MANIFEST.parent),
         "paths": _paths(config),
-        "cases": [_case(record) for record in images],
+        "cases": cases,
     }

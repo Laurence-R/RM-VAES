@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 兩個展示頁改成給專題評審看的版面：開頭先講結論並列出重點數字，接著是精選案例、三種流程逐張比較（偵測框改用 SVG 畫在全解析度圖上，可疊上正確答案）、前後拖曳對照、方法圖解、完整指標。兩頁之間有導覽列。
+- 重新匯出的按鈕與路徑資訊收進右下角的操作員面板。
+
+### Added
+
+- 簡報模式：深色全螢幕，鍵盤切換、自動播放，網址帶 `#present` 可直接開啟。
+- `present.build()` 新增 `headline`、`featured`；LOD 的每個 case 新增 `views`、`found`；新增 `metrics.count_matches()`。
+
+### Fixed
+
+- 流程圖的箭頭頭部跑到頁面頂端（`.head` CSS class 撞名）。
+
 ## [0.2.0] - 2026-11-17
 
 ### Changed

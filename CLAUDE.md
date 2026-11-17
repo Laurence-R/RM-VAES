@@ -43,7 +43,7 @@ uv run python -m showcase.lod                # http://127.0.0.1:7860
 uv run python -m showcase.rod                # http://127.0.0.1:7861
 ```
 
-前端在 `showcase/web`（Vite + React），改了 `src/` 要 `npm run build`，FastAPI 只提供 `dist/`。
+前端在 `showcase/web`（Vite + React），改了 `src/` 要 `npm run build`，FastAPI 只提供 `dist/`。這台機器的 Node 是免安裝版，放在 `%LOCALAPPDATA%\node`，沒有加進 PATH；使用前在 PowerShell 執行 `$env:Path = "$env:LOCALAPPDATA\node;$env:Path"`。展示頁的讀者是專題評審，文案要白話、數字要誠實，不誇大。
 
 ## 必須遵守
 

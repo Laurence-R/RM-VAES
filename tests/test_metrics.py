@@ -2,7 +2,18 @@
 
 import pytest
 
-from showcase.common.metrics import average_precision, box_iou, percentile, score_detector
+from showcase.common.metrics import average_precision, box_iou, count_matches, percentile, score_detector
+
+
+def test_count_matches_needs_same_class_and_iou():
+    gt = [{"cls": "car", "xyxy": [0, 0, 10, 10]}, {"cls": "bus", "xyxy": [20, 20, 40, 40]}]
+    preds = [
+        {"cls": "car", "conf": 0.9, "xyxy": [0, 0, 10, 10]},
+        {"cls": "car", "conf": 0.8, "xyxy": [0, 0, 10, 10]},  # duplicate of a found box
+        {"cls": "car", "conf": 0.7, "xyxy": [20, 20, 40, 40]},  # wrong class
+    ]
+    assert count_matches(gt, preds) == 1
+    assert count_matches(gt, []) == 0
 
 
 def test_box_iou():

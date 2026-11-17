@@ -2,13 +2,31 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
+from rmvaes.config import REALTIME_BUDGET_MS
 from rmvaes.paths import resolve_repo_path
-from showcase.common.payload import chart_url, first_media, latency_panel, path_status, tally, timing_line
+from showcase.common.detection import map_class_name
+from showcase.common.metrics import count_matches
+from showcase.common.payload import (
+    chart_url,
+    first_media,
+    latency_panel,
+    media_url,
+    path_status,
+    tally,
+    timing_line,
+)
 from showcase.lod.pairing import paired_image_count
 from showcase.lod.sci_pp import WEIGHTS as SCI_WEIGHTS
 from showcase.lod.settings import OURS_WEIGHTS, RGB_DARK_WEIGHTS, active_manifest, load_config
+
+FEATURED_LIMIT = 12
+FEATURED_MAX_OBJECTS = 10
+SIDES = (("baseline", "left_image", "pred_left"), ("sci", "sci_image", "pred_sci"), ("ours", "right_image", "pred_right"))
+"""``(payload key, full image field, prediction field)`` for the three flows."""
 
 
 def _optional_float(value: Any) -> float | None:
@@ -209,16 +227,136 @@ def _stats(record: dict[str, Any], prediction_key: str) -> dict[str, Any]:
     return {"gt": tally(record.get("gt")), "pred": tally(record.get(prediction_key))}
 
 
-def _case(record: dict[str, Any]) -> dict[str, Any]:
-    """Pack one comparison case for the flow diagram.
+@lru_cache(maxsize=8192)
+def _image_size_cached(path: str, mtime: float) -> tuple[int, int] | None:
+    """Read width and height from the image header only."""
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            return int(image.width), int(image.height)
+    except OSError:
+        return None
+
+
+def _image_size(path: Path) -> tuple[int, int] | None:
+    """Return ``(width, height)`` of an image file, or ``None`` when it is missing."""
+    if not path.is_file():
+        return None
+    return _image_size_cached(str(path), path.stat().st_mtime)
+
+
+def _pixel_box(box: dict[str, Any], size: tuple[int, int]) -> dict[str, Any]:
+    """Copy a box with ``xyxy`` in pixels of an image of ``size``."""
+    x1, y1, x2, y2 = (float(value) for value in box["xyxy"])
+    if box.get("normalized"):
+        width, height = size
+        x1, y1, x2, y2 = x1 * width, y1 * height, x2 * width, y2 * height
+    out = {"cls": map_class_name(str(box.get("cls", ""))), "xyxy": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)]}
+    if "conf" in box:
+        out["conf"] = round(float(box["conf"]), 2)
+    return out
+
+
+def _views(record: dict[str, Any], manifest_dir: Path) -> tuple[dict[str, Any], dict[str, int]]:
+    """Full-size images with their boxes, and how many ground-truth objects each flow found.
+
+    The page draws the boxes itself, so the full-resolution image stays sharp
+    on a projector. ``found`` uses the same matching as mAP50 (same class, IoU 0.5).
 
     Args:
         record: One manifest image.
+        manifest_dir: Directory the image paths are relative to.
 
     Returns:
-        case: Media URLs, detection lists, and this image's preprocess line.
+        views: Per flow ``{src, size, pred, gt}``; missing images are omitted.
+        found: ``gt`` count plus matched objects per flow.
     """
+    views: dict[str, Any] = {}
+    found: dict[str, int] = {"gt": len(record.get("gt") or [])}
+    for key, image_field, pred_field in SIDES:
+        relative = record.get(image_field)
+        size = _image_size(manifest_dir / str(relative)) if relative else None
+        if size is None:
+            continue
+        gt = [_pixel_box(box, size) for box in record.get("gt") or []]
+        pred = [_pixel_box(box, size) for box in record.get(pred_field) or []]
+        views[key] = {"src": media_url(relative), "size": list(size), "pred": pred, "gt": gt}
+        found[key] = count_matches(gt, pred)
+    return views, found
+
+
+def _featured(cases: list[dict[str, Any]]) -> list[int]:
+    """Pick the cases where RM-VAES finds the most objects that the baseline missed.
+
+    Scenes with at most :data:`FEATURED_MAX_OBJECTS` labeled objects come first,
+    so the boxes stay readable on a projector; crowded scenes only fill the
+    remaining slots.
+
+    Args:
+        cases: Packed cases with ``found``.
+
+    Returns:
+        indices: At most :data:`FEATURED_LIMIT` case indices, biggest gain first.
+        Only cases where Ours finds strictly more than the baseline are listed.
+    """
+    gains = []
+    for index, case in enumerate(cases):
+        found = case.get("found") or {}
+        if "ours" not in found or "baseline" not in found:
+            continue
+        gain = found["ours"] - found["baseline"]
+        if gain > 0:
+            crowded = found["gt"] > FEATURED_MAX_OBJECTS
+            gains.append((crowded, -gain, found["baseline"], index))
+    return [entry[-1] for entry in sorted(gains)[:FEATURED_LIMIT]]
+
+
+def _headline(protocol: dict[str, Any], cases: list[dict[str, Any]]) -> dict[str, Any]:
+    """Raw numbers for the summary cards (fractions in ``[0, 1]``, milliseconds).
+
+    Args:
+        protocol: Manifest protocol block.
+        cases: Packed cases, used for the found-object totals.
+
+    Returns:
+        headline: Metrics per flow, latency, and found totals.
+    """
+    latency = protocol.get("latency") or {}
+    metrics = {
+        side: {name: protocol.get(f"{name}_{suffix}") for name in ("map50", "map50_95", "precision", "recall", "f1")}
+        for side, suffix in (("baseline", "left"), ("sci", "sci"), ("ours", "right"))
+    }
+    _baseline_fps, sci_fps, ours_fps = _method_fps(protocol)
+    totals = {key: sum((case.get("found") or {}).get(key, 0) for case in cases) for key in ("gt", "baseline", "sci", "ours")}
     return {
+        "n": len(cases),
+        "source": protocol.get("source"),
+        "metrics": metrics,
+        "p50Ms": latency.get("p50_ms"),
+        "p99Ms": latency.get("p99_ms"),
+        "budgetMs": REALTIME_BUDGET_MS,
+        "fps": {"sci": sci_fps, "ours": ours_fps},
+        "found": totals,
+        "conf": protocol.get("conf"),
+    }
+
+
+def _case(record: dict[str, Any], manifest_dir: Path) -> dict[str, Any]:
+    """Pack one comparison case for the page.
+
+    Args:
+        record: One manifest image.
+        manifest_dir: Directory the image paths are relative to.
+
+    Returns:
+        case: Media URLs, full-size views with boxes, found counts, and timing.
+    """
+    views, found = _views(record, manifest_dir)
+    return {
+        "views": views,
+        "found": found,
+        "wallMs": record.get("wall_ms"),
         "id": str(record.get("id", "")),
         "hdr": first_media(record, "hdr_view"),
         "isp": first_media(record, "left_in_view", "left_image"),
@@ -326,6 +464,7 @@ def build() -> dict[str, Any]:
         f"信心閾值 {conf}（固定）。指標是這次張數現算的結果。FPS 只算前處理，不含 YOLO。"
         f"{_source_line(document)}"
     )
+    cases = [_case(record, manifest_path.parent) for record in document.get("images", [])]
     return {
         "ok": True,
         "status": _idle_status(document, available),
@@ -338,5 +477,7 @@ def build() -> dict[str, Any]:
         "latency": latency_panel(document, manifest_path.parent),
         "chart": chart_url(manifest_path.parent, protocol),
         "paths": _path_rows(config),
-        "cases": [_case(record) for record in document.get("images", [])],
+        "headline": _headline(protocol, cases),
+        "featured": _featured(cases),
+        "cases": cases,
     }

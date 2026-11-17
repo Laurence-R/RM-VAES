@@ -1,236 +1,197 @@
-import { StrictMode, useEffect, useState } from "react";
+import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { FixedArrow, Join3, NetFigure, Shot, StretchArrow } from "./App.jsx";
+import {
+  CasePicker,
+  CompareSlider,
+  HowItWorks,
+  LatencyBars,
+  OperatorPanel,
+  Presenter,
+  Section,
+  Shot,
+  SiteHeader,
+  Stat,
+  colorOf,
+  enterFullscreen,
+  exitFullscreen,
+  ms,
+  usePage,
+  useRunner,
+} from "./shared.jsx";
 import "./styles.css";
 
-function PredStats({ stats }) {
-  if (!stats) return null;
+const SIDES = [
+  { key: "linear", title: "一般相機處理", tag: "原本", det: "linearDet", stats: "linearStats" },
+  { key: "fused", title: "RM-VAES", tag: "本專題", det: "fusedDet", stats: "fusedStats" },
+];
+
+function Hero({ headline }) {
+  const h = headline;
+  const ratio = h?.width && h?.height ? ((h.width * h.height) / (1200 * 800)).toFixed(1) : null;
+  const times = h?.linearTotal ? (h.fusedTotal / h.linearTotal).toFixed(1) : null;
   return (
-    <div className="stats">
-      <h3>Predict</h3>
-      <ul>
-        <li>物件 {stats.total}</li>
-        {stats.items.map((item) => (
-          <li key={item.name}>{item.name} {item.count}</li>
-        ))}
-      </ul>
-    </div>
+    <section className="hero">
+      <p className="eyebrow">
+        ROD 真實夜間道路 · {h?.n ?? "—"} 幀連續畫面 · {h?.width ?? "—"}×{h?.height ?? "—"} 24-bit RAW
+      </p>
+      <h1>不用重新訓練，現成偵測器立刻看得更多</h1>
+      <p className="hero-lead">
+        這是真實道路上連續拍攝的夜間相機原始影像。左右兩邊用的是<b>同一個、沒有重新訓練的 YOLO26l 偵測器</b>：
+        左邊輸入一般相機處理後的影像，右邊先經過 RM-VAES。
+      </p>
+      <div className="stats">
+        <Stat
+          tone="good"
+          label="偵測到的物件（全部幀加總）"
+          value={h ? `${h.linearTotal} → ${h.fusedTotal}` : "—"}
+          sub={times ? `約為原本的 ${times} 倍` : ""}
+        />
+        <Stat
+          tone="good"
+          label="偵測數變多的畫面"
+          value={h ? `${h.moreFrames} / ${h.n}` : "—"}
+          sub={h ? `變少的只有 ${h.fewerFrames} 幀` : ""}
+        />
+        <Stat
+          label="每幀前處理時間（中位數）"
+          value={ms(h?.p50Ms)}
+          sub={ratio ? `${h.width}×${h.height} 全解析度，像素量約為 LOD 影像的 ${ratio} 倍` : ""}
+        />
+        <Stat label="即插即用" value="偵測器不必重訓" sub="直接接在現成 YOLO26l 前面，偵測器權重完全不變" />
+      </div>
+      <p className="caveat">
+        ROD 沒有人工標註，所以這裡比較的是「偵測到多少物件」。數量變多不保證每一個都正確，請搭配下方畫面判斷。
+      </p>
+    </section>
   );
 }
 
-function Flow({ item }) {
-  if (!item) return <div className="empty">這個 manifest 沒有案例。</div>;
+function SideCard({ side, item, big = false }) {
+  const stats = item?.[side.stats];
   return (
-    <div className="board two">
-      <div className="top c1">
-        <h2>without RM-VAES</h2>
-        <div className="pad"><span className="chip red">Input HDR</span></div>
-        <div className="frame"><Shot src={item.hdr} alt="HDR 輸入" /></div>
-        <FixedArrow />
-        <div className="pad"><span className="chip green">ISP</span></div>
-        <div className="frame"><Shot src={item.linear} alt="ISP" /></div>
-        <StretchArrow />
+    <figure className={`flow-card ${side.key === "fused" ? "ours" : "baseline"}${big ? " big" : ""}`}>
+      <figcaption>
+        <span className="flow-title">{side.title}</span>
+        <span className="flow-tag">{side.tag}</span>
+      </figcaption>
+      <Shot src={item?.[side.det]} alt={`${side.title} 偵測結果`} />
+      <div className="found">
+        <span className="found-text">偵測到 <b>{stats?.total ?? "—"}</b> 個物件</span>
+        <span className="chips">
+          {(stats?.items || []).map((entry) => (
+            <span className="chip" key={entry.name} style={{ "--c": colorOf(entry.name) }}>
+              {entry.name} {entry.count}
+            </span>
+          ))}
+        </span>
       </div>
-      <div className="top c2">
-        <h2>with RM-VAES</h2>
-        <div className="pad"><span className="chip red">Input HDR</span></div>
-        <div className="frame"><Shot src={item.hdr} alt="HDR 輸入" /></div>
-        <FixedArrow />
-        <fieldset className="rm-section">
-          <legend><span className="chip red">RM-VAES</span></legend>
-          <div className="fusion-inputs">
-            <div>
-              <span>原始</span>
-              <Shot src={item.hdr} alt="原始輸入" />
-            </div>
-            <div>
-              <span>CLAHE 增強</span>
-              <Shot src={item.clahe} alt="CLAHE 增強" />
-            </div>
-            <div>
-              <span>Mask</span>
-              <Shot src={item.mask} alt="Mask" />
-            </div>
-          </div>
-          <Join3 />
-          <div className="fusion-box">GASGB-Fusion</div>
-          <FixedArrow />
-          <div className="pad"><span className="chip red">Output</span></div>
-          <Shot src={item.output} alt="Output" />
-        </fieldset>
-        <StretchArrow />
-      </div>
-
-      <div className="tail c1">
-        <NetFigure kind="yolo" label="YOLO26l" />
-        <FixedArrow />
-        <div className="pad"><span className="chip amber">Detection Result</span></div>
-        <div className="frame"><Shot src={item.linearDet} alt="ISP 偵測" /></div>
-        <PredStats stats={item.linearStats} />
-      </div>
-      <div className="tail c2">
-        <NetFigure kind="yolo" label="YOLO26l" />
-        <FixedArrow />
-        <div className="pad"><span className="chip amber">Detection Result</span></div>
-        <div className="frame"><Shot src={item.fusedDet} alt="RM-VAES 偵測" /></div>
-        <PredStats stats={item.fusedStats} />
-      </div>
-    </div>
+    </figure>
   );
 }
 
 function App() {
-  const [page, setPage] = useState(null);
+  const { page, setPage, error } = usePage("無法讀取應用資料，請確認服務已啟動。");
   const [index, setIndex] = useState(0);
-  const [limit, setLimit] = useState(1);
-  const [status, setStatus] = useState("讀取中…");
-  const [running, setRunning] = useState(false);
-  const [playing, setPlaying] = useState(false);
+  const [presenting, setPresenting] = useState(false);
+  const picked = useRef(false);
+  const runner = useRunner(page, (data) => {
+    setPage(data);
+    setIndex(data.featured?.[0] ?? 0);
+  });
 
   useEffect(() => {
-    let stop = false;
-    fetch("/api/showcase")
-      .then((response) => response.json())
-      .then((data) => {
-        if (stop) return;
-        setPage(data);
-        setLimit(data.limit || 1);
-        setStatus(data.status || "");
-      })
-      .catch(() => {
-        if (!stop) setStatus("無法讀取應用資料。");
-      });
-    return () => {
-      stop = true;
-    };
-  }, []);
+    if (page && !picked.current) {
+      picked.current = true;
+      setIndex(page.featured?.[0] ?? 0);
+      if (window.location.hash === "#present" && page.cases?.length) setPresenting(true);
+    }
+  }, [page]);
 
   const cases = page?.cases || [];
+  const item = cases[index] || null;
+  const h = page?.headline;
 
-  useEffect(() => {
-    if (!playing) return undefined;
-    if (index >= cases.length - 1) {
-      setPlaying(false);
-      if (cases.length) setStatus(`展示完成，共 ${cases.length} 張。`);
-      return undefined;
-    }
-    const timer = setTimeout(() => setIndex((value) => value + 1), 500);
-    return () => clearTimeout(timer);
-  }, [playing, index, cases.length]);
-
-  async function startRun() {
-    const ceiling = page?.ceiling || 1;
-    const next = Math.min(Math.max(parseInt(limit, 10) || 1, 1), ceiling);
-    setPlaying(false);
-    setLimit(next);
-    setRunning(true);
-    setStatus("準備中…");
-    const timer = setInterval(async () => {
-      try {
-        const progress = await fetch("/api/progress").then((response) => response.json());
-        if (progress.message) {
-          const step = progress.total ? `（${progress.done}/${progress.total}）` : "";
-          setStatus(`${progress.message}${step}`);
-        }
-      } catch {
-        /* the run request still owns the result */
-      }
-    }, 700);
-    try {
-      const response = await fetch("/api/run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ limit: next }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        setStatus(data.detail || "處理中斷");
-        return;
-      }
-      setStatus(data.status || "");
-      if (data.ok) {
-        setPage(data);
-        setIndex(0);
-        setLimit(data.limit || next);
-      }
-    } catch {
-      setStatus("無法連線到處理服務。");
-    } finally {
-      clearInterval(timer);
-      setRunning(false);
-    }
-  }
-
-  const current = cases[index] || null;
-  const ceiling = page?.ceiling || 1;
-  const busy = running || playing;
+  const openPresenter = () => {
+    enterFullscreen();
+    setIndex(0);
+    setPresenting(true);
+  };
+  const closePresenter = () => {
+    exitFullscreen();
+    setPresenting(false);
+  };
 
   return (
-    <main className="page">
-      <p className="intro">{page?.intro || "ROD 實際應用"}</p>
-      <div className="toolbar">
-        <label>
-          張數
-          <input
-            type="number"
-            min={1}
-            max={ceiling}
-            value={limit}
-            disabled={busy || !page || page.available < 1}
-            onChange={(event) => setLimit(event.target.value)}
-          />
-        </label>
-        <button type="button" onClick={startRun} disabled={busy || !page || page.available < 1}>
-          {running ? "處理中…" : "開始處理"}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (playing) {
-              setPlaying(false);
-              return;
-            }
-            setIndex(0);
-            setPlaying(true);
-            setStatus(cases.length ? `展示 1 / ${cases.length}` : "還沒有可展示的結果。");
-          }}
-          disabled={running || cases.length < 1}
+    <>
+      <SiteHeader current="rod" onPresent={openPresenter} presentDisabled={!cases.length} />
+      <main className="page">
+        {error ? <p className="error">{error}</p> : null}
+        <Hero headline={h} />
+
+        <Section
+          id="compare"
+          eyebrow="逐幀比較"
+          title="同一幀畫面，加與不加 RM-VAES"
+          lead="彩色框是偵測器找到的物件與信心分數。簡報模式按空白鍵可以連續播放，看起來就像行車影片。"
         >
-          {playing ? "停止展示" : "開始展示"}
-        </button>
-        <span className="status">{status}</span>
-      </div>
+          {cases.length ? (
+            <>
+              <CasePicker
+                cases={cases}
+                featured={page?.featured || []}
+                index={index}
+                onPick={setIndex}
+                thumb={(entry) => entry.output}
+                badge={(entry) => `+${entry.fusedStats.total - entry.linearStats.total}`}
+              />
+              <div className="flow-grid two">
+                {SIDES.map((side) => (
+                  <SideCard key={side.key} side={side} item={item} />
+                ))}
+              </div>
+            </>
+          ) : (
+            <p className="empty">尚未匯出任何畫面。請由右下角操作員面板執行一次處理。</p>
+          )}
+        </Section>
 
-      <Flow item={current} />
+        <Section id="slider" eyebrow="前後對照" title="拖曳看差異" lead="左邊是一般相機處理後的影像，右邊是 RM-VAES 的輸出。">
+          <CompareSlider before={item?.linear} after={item?.output} beforeLabel="原本" afterLabel="RM-VAES" />
+        </Section>
 
-      <section className="below">
-        <div className="pager">
-          <button type="button" onClick={() => setIndex((value) => Math.max(0, value - 1))} disabled={busy || index <= 0}>
-            上一張
-          </button>
-          <label>
-            案例
-            <select value={cases.length ? index : ""} onChange={(event) => setIndex(Number(event.target.value))} disabled={busy || !cases.length}>
-              {cases.map((item, itemIndex) => (
-                <option key={item.id} value={itemIndex}>{item.id}</option>
-              ))}
-            </select>
-          </label>
-          <button type="button" onClick={() => setIndex((value) => Math.min(cases.length - 1, value + 1))} disabled={busy || index >= cases.length - 1}>
-            下一張
-          </button>
-          <span>{cases.length ? `第 ${index + 1} / ${cases.length} 張` : "沒有案例"}</span>
+        <Section id="how" eyebrow="方法" title="RM-VAES 怎麼做到的" lead="四個步驟，全部在 GPU 上完成；第 2 步與第 3 步同時進行。">
+          <HowItWorks item={item} inputLabel="24-bit RAW 輸入" />
+        </Section>
+
+        <Section id="latency" eyebrow="速度" title="前處理各階段耗時" lead={`以 ${h?.width ?? "—"}×${h?.height ?? "—"} 全解析度、共 ${h?.n ?? "—"} 幀計算。`}>
+          <LatencyBars latency={page?.latency} note="這裡的影像是全解析度，未先縮小；1200×800 的 LOD 影像約 15 ms。" />
+        </Section>
+      </main>
+
+      <Presenter
+        open={presenting}
+        onClose={closePresenter}
+        title="RM-VAES · 真實夜間道路"
+        count={cases.length}
+        index={index}
+        setIndex={setIndex}
+        interval={600}
+        hint=""
+      >
+        <div className="slide-stats">
+          <span>全部幀偵測數　{h?.linearTotal ?? "—"} → <b>{h?.fusedTotal ?? "—"}</b></span>
+          <span>同一個 YOLO26l，未重新訓練</span>
+          <span className="slide-id">{item?.id}</span>
         </div>
-        <details className="paths">
-          <summary>路徑</summary>
-          <ul>
-            {(page?.paths || []).map((row) => (
-              <li key={row.label}>{row.label}：<code>{row.value}</code></li>
-            ))}
-          </ul>
-        </details>
-      </section>
-    </main>
+        <div className="slide-grid two">
+          {SIDES.map((side) => (
+            <SideCard key={side.key} side={side} item={item} big />
+          ))}
+        </div>
+      </Presenter>
+
+      <OperatorPanel runner={runner} page={page} unit="幀數" runLabel="重新處理" />
+    </>
   );
 }
 

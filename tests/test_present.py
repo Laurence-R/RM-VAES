@@ -1,7 +1,17 @@
 """Page payload helpers."""
 
 from showcase.common.payload import first_media, tally, timing_line
-from showcase.lod.present import higher_flags, metric_rows
+from showcase.lod.present import _featured, higher_flags, metric_rows
+
+
+def test_featured_prefers_readable_scenes_with_biggest_gain():
+    def case(gt, baseline, ours):
+        return {"found": {"gt": gt, "baseline": baseline, "ours": ours}}
+
+    cases = [case(30, 10, 20), case(5, 1, 4), case(5, 0, 2), case(5, 3, 3), case(8, 0, 3)]
+    # crowded scene (index 0) has the largest gain but is listed after readable ones;
+    # no gain (index 3) is never listed; equal gain prefers the lower baseline.
+    assert _featured(cases) == [4, 1, 2, 0]
 
 
 def test_higher_flags_marks_unique_best_only():

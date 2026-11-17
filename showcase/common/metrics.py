@@ -272,6 +272,42 @@ def score_detector(
     }
 
 
+def count_matches(
+    ground_truth: list[dict[str, Any]],
+    predictions: list[dict[str, Any]],
+    iou_threshold: float = 0.5,
+) -> int:
+    """Count ground-truth boxes found by a prediction of the same class.
+
+    Predictions are taken highest confidence first; each ground-truth box can
+    be matched once. This is the per-image "found x of y" shown to viewers.
+
+    Args:
+        ground_truth: Boxes with ``cls`` and pixel ``xyxy``.
+        predictions: Boxes with ``cls``, ``conf``, and pixel ``xyxy``.
+        iou_threshold: Minimum IoU for a match. Default 0.5, as in mAP50.
+
+    Returns:
+        found: Number of matched ground-truth boxes.
+    """
+    used = [False] * len(ground_truth)
+    found = 0
+    for box in sorted(predictions, key=lambda item: float(item.get("conf", 0.0)), reverse=True):
+        best_iou = 0.0
+        best_index = -1
+        for index, truth in enumerate(ground_truth):
+            if used[index] or truth["cls"] != box["cls"]:
+                continue
+            overlap = box_iou(box["xyxy"], truth["xyxy"])
+            if overlap > best_iou:
+                best_iou = overlap
+                best_index = index
+        if best_index >= 0 and best_iou >= iou_threshold:
+            used[best_index] = True
+            found += 1
+    return found
+
+
 def percentile(values: list[float], fraction: float) -> float:
     """Return a linear-interpolated percentile.
 

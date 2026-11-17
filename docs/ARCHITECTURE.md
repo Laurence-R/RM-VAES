@@ -78,7 +78,14 @@ caller stream ◄── 兩條都結束 ── GASGB-Fusion → Reinhard
 
 1. **export**（`showcase/<page>/export.py`）：跑模型，把圖寫到 `showcase/output/<page>/images/`，最後寫出 `manifest.json`。可以獨立用 `python -m showcase.<page>.export --limit N` 執行。
 2. **present**（`showcase/<page>/present.py`）：讀 manifest，組成頁面要的 JSON（`build()`）。只做格式轉換，不跑模型。
+   頁面給評審看的欄位：`headline`（摘要卡片用的原始數值）、`featured`（精選案例的 index）。LOD 的每個 case 另外有 `views.{baseline,sci,ours}`（全尺寸圖的 URL、`size`、像素座標的 `pred` 與 `gt`，由前端用 SVG 畫框）和 `found`（各流程以 IoU 0.5 找到的正確物件數，見 `metrics.count_matches`）。
 3. **server**（`showcase/<page>/server.py`）：呼叫 `showcase.common.server.create_app(PageSpec(...))`。`python -m showcase.<page>` 用來啟動。
+
+### 前端（`showcase/web/src/`）
+
+- `shared.jsx`：兩頁共用的元件，包括頁首導覽、數字卡、`BoxImage`（SVG 畫框）、`CompareSlider`、`CasePicker`、`HowItWorks`、`LatencyBars`、`Presenter`（簡報模式，處理鍵盤與全螢幕）、`OperatorPanel`（重新匯出）。
+- `App.jsx`（LOD）、`rod.jsx`（ROD）：各頁的版面與文案。網址帶 `#present` 會直接開啟簡報模式。
+- 兩頁在不同的埠（7860 / 7861），頁首的導覽連結用 `location.hostname` 加上對方的埠號。
 
 ### HTTP API（兩頁相同）
 
