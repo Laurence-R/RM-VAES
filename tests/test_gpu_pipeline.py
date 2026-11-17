@@ -1,0 +1,59 @@
+"""End-to-end pipeline checks that need CUDA, the TensorRT engine, and a sample image.
+
+Skipped automatically when any of those is missing (for example in CI).
+Run alone with ``uv run pytest -m gpu``.
+"""
+
+from pathlib import Path
+
+import pytest
+import torch
+
+from rmvaes.paths import REPO_ROOT, SEGMENTER_WEIGHTS
+
+pytestmark = pytest.mark.gpu
+
+SAMPLES = sorted((REPO_ROOT / "input-images").glob("*.png"))[:2]
+ENGINE = SEGMENTER_WEIGHTS.with_suffix(".engine")
+
+
+@pytest.fixture(scope="module")
+def setup():
+    if not torch.cuda.is_available():
+        pytest.skip("需要 CUDA")
+    if not ENGINE.is_file():
+        pytest.skip(f"缺少 {ENGINE.name}，先跑 scripts/export_engine.py")
+    if not SAMPLES:
+        pytest.skip("input-images/ 沒有樣本")
+    from rmvaes import load_hdr_image, load_segmenter
+
+    device = torch.device("cuda")
+    model = load_segmenter().to(device)
+    hdrs = [load_hdr_image(str(Path(p))).to(device) for p in SAMPLES]
+    return model, hdrs
+
+
+def test_two_stream_graph_equals_single_stream_reference(setup):
+    from rmvaes.pipeline import _process_batch_sequential, process_batch
+
+    model, hdrs = setup
+    batch = hdrs[0].unsqueeze(0)
+    with torch.inference_mode():
+        reference = _process_batch_sequential(batch, model, previews=True)
+        streamed = process_batch(batch, model, previews=True)
+    assert torch.equal(streamed.fused, reference.fused)
+    assert torch.equal(streamed.mask, reference.mask)
+
+
+def test_profile_and_previews_do_not_change_output(setup):
+    from rmvaes.pipeline import STAGE_NAMES, process_batch
+
+    model, hdrs = setup
+    batch = hdrs[0].unsqueeze(0)
+    with torch.inference_mode():
+        plain = process_batch(batch, model)
+        profiled = process_batch(batch, model, profile=True, previews=True)
+    assert torch.equal(plain.fused, profiled.fused)
+    assert tuple(profiled.stages) == STAGE_NAMES
+    assert profiled.wall_ms and profiled.wall_ms > 0
+    assert plain.fused.min() >= 0 and plain.fused.max() <= 1
