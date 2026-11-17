@@ -10,13 +10,13 @@ from __future__ import annotations
 import importlib.util
 import statistics
 import sys
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[1]
-TPAMI_DIR = ROOT / "third_party" / "SCI" / "TPAMI"
+from rmvaes.paths import REPO_ROOT
+
+TPAMI_DIR = REPO_ROOT / "third_party" / "SCI" / "TPAMI"
 WEIGHTS = TPAMI_DIR / "weights" / "weights_1_3500.pt"
 
 _FINETUNE: Any = None
@@ -68,7 +68,6 @@ def load_model(device: Any) -> Any:
     """
     if not WEIGHTS.is_file():
         raise FileNotFoundError(f"缺少 SCI++ 權重：{WEIGHTS}")
-    import torch
 
     finetune = _finetune_class()
     model = finetune(str(WEIGHTS))

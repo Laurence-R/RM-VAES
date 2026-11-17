@@ -118,45 +118,6 @@ def load_rod_frame(path: Path) -> tuple[torch.Tensor, int]:
     return torch.from_numpy(rgb), scale
 
 
-def load_rod_image(path: Path) -> torch.Tensor:
-    """Load one ROD raw file as RGB float32 in ``[0, 1]``, CHW layout.
-
-    Args:
-        path: ``.raw`` file. The byte count must be exactly ``RAW_BYTES``.
-
-    Returns:
-        hdr: CPU tensor of shape ``(3, 1856, 2880)`` in RGB order.
-
-    Raises:
-        ValueError: The file is not the expected frame size.
-    """
-    hdr, _scale = load_rod_frame(path)
-    return hdr
-
-
-def display_rod_image(hdr: torch.Tensor, low: float = 0.01, high: float = 0.99) -> torch.Tensor:
-    """Stretch one HDR frame so the night scene is visible.
-
-    This is for the input thumbnail only. Fusion still receives the unstretched
-    tensor. The 1st and 99th percentiles set the black and white points, so a
-    few headlights do not wash the road out to white.
-
-    Args:
-        hdr: Float tensor of shape ``(3, H, W)`` or ``(1, 3, H, W)``.
-        low: Lower quantile.
-        high: Upper quantile.
-
-    Returns:
-        preview: Float tensor of shape ``(3, H, W)`` in ``[0, 1]``.
-    """
-    gray = hdr[0, 0] if hdr.ndim == 4 else hdr[0]
-    flat = gray.detach().flatten()
-    lo = torch.quantile(flat, low)
-    hi = torch.quantile(flat, high)
-    vis = ((gray - lo) / (hi - lo).clamp(min=1e-8)).clamp(0.0, 1.0)
-    return vis.unsqueeze(0).repeat(3, 1, 1).contiguous()
-
-
 def list_rod_files(folder: Path) -> tuple[list[Path], list[str]]:
     """List usable RAW frames and explain files that cannot be read.
 

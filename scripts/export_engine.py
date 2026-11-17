@@ -1,20 +1,19 @@
 """Export the dark-region segmenter to an FP16 TensorRT engine for this GPU.
 
-The engine is dynamic, FP16, and written beside ``yolo26n-sem-dark.pt``.
+The engine is dynamic, FP16, and written beside ``weights/yolo26n-sem-dark.pt``.
 It only runs on the GPU that built it. Run this once after installing TensorRT:
 
-    uv run python export_sem_engine.py
+    uv run python scripts/export_engine.py
 """
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import torch
 import ultralytics.engine.exporter as exporter
 from ultralytics import YOLO
 
-WEIGHTS = Path(__file__).resolve().parent / "yolo26n-sem-dark.pt"
+from rmvaes.paths import SEGMENTER_WEIGHTS as WEIGHTS
+
 _CHECK_VERSION = exporter.check_version
 
 

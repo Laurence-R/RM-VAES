@@ -1,12 +1,11 @@
 """Measure GPU stage latency with CUDA events and plot the results.
 
 Load / upload / imwrite are excluded. Timing uses ``torch.cuda.Event``, not
-``time.time()``.
+``time.time()``. The CLI is ``scripts/benchmark.py``.
 """
 
 from __future__ import annotations
 
-import argparse
 import os
 import threading
 import time
@@ -18,24 +17,11 @@ import torch
 from tqdm import tqdm
 from ultralytics import YOLO
 
-from main_gpu import (
-    YOLO_WEIGHTS,
-    get_device,
-    get_image_paths,
-    load_all_hdr_images,
-    process_batch_gpu,
-    process_batch_profiled,
-    upload_to_gpu,
-)
+from rmvaes.config import REALTIME_BUDGET_MS
+from rmvaes.io import load_all_hdr_images, upload_to_gpu
+from rmvaes.pipeline import STAGE_NAMES, process_batch_gpu, process_batch_profiled
 
-STAGE_ORDER = (
-    "Linear TM",
-    "YOLO26-SEM-DARK",
-    "CLAHE",
-    "Gaussian Blur",
-    "Fusion",
-    "Reinhard TM",
-)
+STAGE_ORDER = STAGE_NAMES
 
 STAGE_COLORS = {
     "Linear TM": "#2563EB",
@@ -47,7 +33,7 @@ STAGE_COLORS = {
 }
 
 BAR_IMAGE_LIMIT = 10
-REALTIME_MS = 30.0
+REALTIME_MS = REALTIME_BUDGET_MS
 WARMUP_ITERS = 15
 E2E_LABEL = "RM-VAES"
 
@@ -76,38 +62,6 @@ class ImageTiming:
             total_ms: End-to-end latency of this image in milliseconds.
         """
         return float(self.wall_ms)
-
-
-class CudaEventTimer:
-    """Record GPU elapsed time between two CUDA events.
-
-    Args:
-        device: Must be a CUDA device; CUDA events are not available otherwise.
-    """
-
-    def __init__(self, device: torch.device) -> None:
-        if device.type != "cuda":
-            raise RuntimeError("visualize.py 使用 CUDA Event 計時，需要 NVIDIA GPU。")
-        self._start = torch.cuda.Event(enable_timing=True)
-        self._end = torch.cuda.Event(enable_timing=True)
-
-    def measure(self, fn, *args, **kwargs) -> tuple[object, float]:
-        """Run ``fn`` on the current CUDA stream and return GPU elapsed time.
-
-        Args:
-            fn: Callable launched onto the GPU stream.
-            *args: Positional arguments forwarded to ``fn``.
-            **kwargs: Keyword arguments forwarded to ``fn``.
-
-        Returns:
-            result: Return value of ``fn``.
-            elapsed_ms: GPU time in milliseconds between the two CUDA events.
-        """
-        self._start.record()
-        result = fn(*args, **kwargs)
-        self._end.record()
-        self._end.synchronize()
-        return result, float(self._start.elapsed_time(self._end))
 
 
 def configure_matplotlib() -> None:
@@ -514,69 +468,3 @@ def save_charts(timings: list[ImageTiming], output_dir: str) -> str:
     fig.savefig(output_path)
     plt.close(fig)
     return output_path
-
-
-def parse_args() -> argparse.Namespace:
-    """Parse CLI options.
-
-    Returns:
-        args: Parsed arguments.
-    """
-    parser = argparse.ArgumentParser(description="以 CUDA Event 測量 GPU 前處理各階段延遲並繪圖。")
-    parser.add_argument("--input", default="./input-images", help="HDR 輸入資料夾")
-    parser.add_argument("--output", default="./benchmark-charts", help="圖表輸出資料夾")
-    parser.add_argument(
-        "--limit",
-        type=int,
-        default=200,
-        help="最多計時幾張。少量影像一次載入 GPU，預設 200。",
-    )
-    return parser.parse_args()
-
-
-def main() -> None:
-    """Load images, measure GPU stages with CUDA events, and save charts."""
-    args = parse_args()
-    device = get_device()
-    if device.type != "cuda":
-        raise RuntimeError("visualize.py 需要 CUDA Event，目前裝置不是 NVIDIA GPU。")
-
-    image_paths = get_image_paths(args.input, "*.png")
-    if not image_paths:
-        print(f"在 {args.input} 中找不到任何影像。")
-        return
-    if args.limit < 1:
-        raise ValueError("--limit 必須大於 0。")
-
-    selected = image_paths[: args.limit]
-    print(
-        f"找到 {len(image_paths)} 張影像，一次載入並計時前 {len(selected)} 張；"
-        "CUDA Event 只計演算法。"
-    )
-    model = YOLO(YOLO_WEIGHTS)
-    model.to(device)
-
-    timings, resources = collect_timings(selected, model, device)
-    if not timings:
-        print("沒有成功計時的影像，結束。")
-        return
-    p50 = stage_percentile(timings, 50)
-    p99 = stage_percentile(timings, 99)
-    print("\n階段延遲 P50 / P99 (ms)；RM-VAES 是牆鐘時間:")
-    for label in (E2E_LABEL, *STAGE_ORDER):
-        print(f"  {label}: {p50[label]:.3f} / {p99[label]:.3f}")
-    print(
-        "每張平均  "
-        f"峰值顯存 {resources.get('peak_vram_mb')} MB  "
-        f"GPU {resources.get('gpu_util_pct')}%  "
-        f"功率 {resources.get('power_w')} W  "
-        f"能量 {resources.get('energy_j')} J  "
-        f"重疊 P50 {resources.get('overlap_p50_ms')} ms"
-    )
-
-    output_path = save_charts(timings, args.output)
-    print(f"\n圖表已儲存: {output_path}")
-
-
-if __name__ == "__main__":
-    main()

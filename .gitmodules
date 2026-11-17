@@ -1,3 +1,4 @@
 [submodule "third_party/SCI"]
 	path = third_party/SCI
 	url = https://github.com/vis-opt-group/SCI.git
+	ignore = untracked

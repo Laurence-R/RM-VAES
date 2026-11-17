@@ -8,8 +8,8 @@ parameter between calls.
 
 from __future__ import annotations
 
-import torch
 import kornia as K
+import torch
 
 
 def _as_nchw(images: torch.Tensor) -> tuple[torch.Tensor, bool]:

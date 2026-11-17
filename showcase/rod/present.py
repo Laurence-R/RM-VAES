@@ -1,21 +1,27 @@
-"""JSON for the ROD application page."""
+"""JSON view of the ROD manifest for the application page (``web/src/rod.jsx``)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from showcase.export_rod import OUTPUT_DIR, OUTPUT_MANIFEST, load_rod_config
-from showcase.lod_common import SEGMENTER_WEIGHTS, load_document, resolve_repo_path
-from showcase.present import _first_media, _latency_panel, _timing_line
-from showcase.rod_io import list_rod_files
+from rmvaes.datasets.rod import list_rod_files
+from rmvaes.paths import resolve_repo_path
+from showcase.common.manifest import load_json
+from showcase.common.payload import first_media, latency_panel, tally, timing_line
+from showcase.rod.settings import OUTPUT_DIR, OUTPUT_MANIFEST, SEGMENTER_WEIGHTS, load_rod_config
+
+INTRO_EMPTY = (
+    "左右都從同一張 HDR 輸入。左側經 ISP 後給 YOLO26l；"
+    "右側走 RM-VAES，再把原始、CLAHE 增強與 Mask 送進 GASGB-Fusion。"
+)
 
 
 def _usable_count(config: dict[str, Any]) -> int:
     """Count RAW frames the export can run.
 
     Args:
-        config: Parsed ``rod_config.json``.
+        config: Parsed ``config.json``.
 
     Returns:
         count: Frames with the expected size. ``0`` when the folder is missing.
@@ -25,26 +31,6 @@ def _usable_count(config: dict[str, Any]) -> int:
         return 0
     paths, _problems = list_rod_files(resolve_repo_path(str(folder_value)))
     return len(paths)
-
-
-def _tally(boxes: list[dict[str, Any]] | None) -> dict[str, Any]:
-    """Count detections by the checkpoint's own class names.
-
-    Args:
-        boxes: Predictions. Missing becomes an empty list.
-
-    Returns:
-        summary: Total and per-class counts, in first-seen order.
-    """
-    counts: dict[str, int] = {}
-    items = list(boxes or [])
-    for box in items:
-        name = str(box.get("cls", ""))
-        counts[name] = counts.get(name, 0) + 1
-    return {
-        "total": len(items),
-        "items": [{"name": name, "count": count} for name, count in counts.items()],
-    }
 
 
 def _paths(config: dict[str, Any]) -> list[dict[str, str]]:
@@ -83,16 +69,16 @@ def _case(record: dict[str, Any]) -> dict[str, Any]:
     """
     return {
         "id": str(record.get("id", "")),
-        "hdr": _first_media(record, "hdr_view", "linear_view", "linear_image"),
-        "linear": _first_media(record, "linear_view", "linear_image"),
-        "clahe": _first_media(record, "clahe_view", "clahe_image"),
-        "mask": _first_media(record, "mask_view", "mask_image"),
-        "output": _first_media(record, "fused_view", "fused_image"),
-        "linearDet": _first_media(record, "linear_det", "linear_view"),
-        "fusedDet": _first_media(record, "fused_det", "fused_view"),
-        "linearStats": _tally(record.get("pred_linear")),
-        "fusedStats": _tally(record.get("pred_fused")),
-        "timing": _timing_line(record.get("wall_ms")),
+        "hdr": first_media(record, "hdr_view", "linear_view", "linear_image"),
+        "linear": first_media(record, "linear_view", "linear_image"),
+        "clahe": first_media(record, "clahe_view", "clahe_image"),
+        "mask": first_media(record, "mask_view", "mask_image"),
+        "output": first_media(record, "fused_view", "fused_image"),
+        "linearDet": first_media(record, "linear_det", "linear_view"),
+        "fusedDet": first_media(record, "fused_det", "fused_view"),
+        "linearStats": tally(record.get("pred_linear"), map_names=False),
+        "fusedStats": tally(record.get("pred_fused"), map_names=False),
+        "timing": timing_line(record.get("wall_ms")),
     }
 
 
@@ -110,7 +96,7 @@ def _empty(config: dict[str, Any], available: int, status: str) -> dict[str, Any
     return {
         "ok": True,
         "status": status,
-        "intro": "左右都從同一張 HDR 輸入。左側經 ISP 後給 YOLO26l；右側走 RM-VAES，再把原始、CLAHE 增強與 Mask 送進 GASGB-Fusion。",
+        "intro": INTRO_EMPTY,
         "limit": 1,
         "ceiling": max(available, 1),
         "available": available,
@@ -134,9 +120,13 @@ def build() -> dict[str, Any]:
         config = {}
     available = _usable_count(config)
     if not OUTPUT_MANIFEST.is_file():
-        status = "找不到可用的 ROD 影像，無法開始處理。" if available < 1 else f"尚未計算。張數最多 {available}。設定後按「開始處理」。"
+        status = (
+            "找不到可用的 ROD 影像，無法開始處理。"
+            if available < 1
+            else f"尚未計算。張數最多 {available}。設定後按「開始處理」。"
+        )
         return _empty(config, available, status)
-    document = load_document(OUTPUT_MANIFEST)
+    document = load_json(OUTPUT_MANIFEST)
     protocol = document.get("protocol") or {}
     images = list(document.get("images") or [])
     detector = Path(str(protocol.get("detector") or config.get("detector_weights") or "")).name
@@ -164,7 +154,7 @@ def build() -> dict[str, Any]:
         "ceiling": max(available, len(images), 1),
         "available": available,
         "conf": conf,
-        "latency": _latency_panel(document, OUTPUT_MANIFEST.parent),
+        "latency": latency_panel(document, OUTPUT_MANIFEST.parent),
         "paths": _paths(config),
         "cases": [_case(record) for record in images],
     }

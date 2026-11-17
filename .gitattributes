@@ -1,0 +1,13 @@
+# Normalize text to LF in the repository; Windows checkouts may still use CRLF.
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets
+*.pt binary
+*.engine binary
+*.onnx binary
+*.png binary
+*.jpg binary
+*.pdf binary

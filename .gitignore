@@ -5,22 +5,24 @@ build/
 dist/
 wheels/
 *.egg-info
+.pytest_cache/
+.ruff_cache/
+.regression/
 
 # Virtual environments
 .venv
 node_modules/
 
-# images
+# Datasets (never committed; see README「資料」)
 input-images/
 input-videos/
 lod_images/
 rod_images/
 
-# showcase exports
+# Showcase exports (showcase/output/lod, showcase/output/rod)
 showcase/output/
-showcase/rod_output/
 
-# pipeline outputs
+# Pipeline outputs
 output-images-ours/
 output-images-ours-rl/
 

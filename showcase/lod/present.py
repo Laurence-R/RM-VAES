@@ -1,70 +1,14 @@
-"""JSON view of the LOD manifest for the comparison page."""
+"""JSON view of the LOD manifest for the comparison page (``web/src/App.jsx``)."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
-from showcase.export_lod import pair_folders
-from showcase.lod_common import (
-    OURS_WEIGHTS,
-    RGB_DARK_WEIGHTS,
-    active_manifest,
-    load_config,
-    map_class_name,
-    resolve_repo_path,
-)
-from showcase.sci_pp import WEIGHTS as SCI_WEIGHTS
-
-
-def paired_image_count(config: dict[str, Any] | None = None) -> int:
-    """Count LDR and RAW images that share a leading number.
-
-    Args:
-        config: Parsed ``lod_config.json``. Loaded when omitted.
-
-    Returns:
-        count: Pairs the export can run. ``0`` when a folder is missing.
-    """
-    parsed = load_config() if config is None else config
-    lod_images = resolve_repo_path(str(parsed["lod_images"]))
-    ldr_dir = lod_images / "ldr-dark"
-    raw_dir = lod_images / "raw-dark"
-    if not ldr_dir.is_dir() or not raw_dir.is_dir():
-        return 0
-    pairs, _problems = pair_folders(ldr_dir, raw_dir)
-    return len(pairs)
-
-
-def _media(relative: str | None) -> str | None:
-    """Turn a manifest-relative path into a media URL.
-
-    Args:
-        relative: Path stored in the manifest, or ``None``.
-
-    Returns:
-        url: ``/media/...``, or ``None`` when the field is empty.
-    """
-    if not relative:
-        return None
-    return "/media/" + str(relative).lstrip("/")
-
-
-def _first_media(record: dict[str, Any], *keys: str) -> str | None:
-    """Return the first present image field as a media URL.
-
-    Args:
-        record: One manifest image.
-        keys: Field names, preferred view first.
-
-    Returns:
-        url: First available image, or ``None``.
-    """
-    for key in keys:
-        url = _media(record.get(key))
-        if url is not None:
-            return url
-    return None
+from rmvaes.paths import resolve_repo_path
+from showcase.common.payload import chart_url, first_media, latency_panel, path_status, tally, timing_line
+from showcase.lod.pairing import paired_image_count
+from showcase.lod.sci_pp import WEIGHTS as SCI_WEIGHTS
+from showcase.lod.settings import OURS_WEIGHTS, RGB_DARK_WEIGHTS, active_manifest, load_config
 
 
 def _optional_float(value: Any) -> float | None:
@@ -153,7 +97,7 @@ def _fps_delta(reference: float | None, candidate: float | None) -> str:
     return f"{sign}{difference:.1f}"
 
 
-def _higher_flags(*values: float | None) -> list[bool]:
+def higher_flags(*values: float | None) -> list[bool]:
     """Mark the unique maximum in a row.
 
     Args:
@@ -209,18 +153,18 @@ def metric_rows(protocol: dict[str, Any]) -> list[dict[str, Any]]:
         The delta is Ours L-R minus SCI++.
     """
     specs = (
-        ("Precision", "precision_left", "precision_sci", "precision_right", True),
-        ("Recall", "recall_left", "recall_sci", "recall_right", True),
-        ("F1", "f1_left", "f1_sci", "f1_right", True),
-        ("mAP50", "map50_left", "map50_sci", "map50_right", True),
-        ("mAP50-95", "map50_95_left", "map50_95_sci", "map50_95_right", True),
+        ("Precision", "precision"),
+        ("Recall", "recall"),
+        ("F1", "f1"),
+        ("mAP50", "map50"),
+        ("mAP50-95", "map50_95"),
     )
     rows: list[dict[str, Any]] = []
-    for label, base_key, sci_key, ours_key, as_percent in specs:
-        baseline = protocol.get(base_key)
-        sci = protocol.get(sci_key)
-        ours = protocol.get(ours_key)
-        flags = _higher_flags(
+    for label, key in specs:
+        baseline = protocol.get(f"{key}_left")
+        sci = protocol.get(f"{key}_sci")
+        ours = protocol.get(f"{key}_right")
+        flags = higher_flags(
             None if baseline is None else float(baseline),
             None if sci is None else float(sci),
             None if ours is None else float(ours),
@@ -229,15 +173,15 @@ def metric_rows(protocol: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "label": label,
                 "cells": [
-                    {"text": _format_percent(baseline) if as_percent else _format_fps(baseline), "higher": flags[0]},
-                    {"text": _format_percent(sci) if as_percent else _format_fps(sci), "higher": flags[1]},
-                    {"text": _format_percent(ours) if as_percent else _format_fps(ours), "higher": flags[2]},
+                    {"text": _format_percent(baseline), "higher": flags[0]},
+                    {"text": _format_percent(sci), "higher": flags[1]},
+                    {"text": _format_percent(ours), "higher": flags[2]},
                 ],
                 "delta": _format_delta(sci, ours),
             }
         )
     baseline_fps, sci_fps, ours_fps = _method_fps(protocol)
-    flags = _higher_flags(baseline_fps, sci_fps, ours_fps)
+    flags = higher_flags(baseline_fps, sci_fps, ours_fps)
     rows.append(
         {
             "label": "FPS",
@@ -252,26 +196,6 @@ def metric_rows(protocol: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def _tally(boxes: list[dict[str, Any]] | None) -> dict[str, Any]:
-    """Count objects by class.
-
-    Args:
-        boxes: Ground truth or predictions. Missing becomes an empty list.
-
-    Returns:
-        summary: Total and per-class counts, in first-seen order.
-    """
-    counts: dict[str, int] = {}
-    items = list(boxes or [])
-    for box in items:
-        name = map_class_name(str(box.get("cls", "")))
-        counts[name] = counts.get(name, 0) + 1
-    return {
-        "total": len(items),
-        "items": [{"name": name, "count": count} for name, count in counts.items()],
-    }
-
-
 def _stats(record: dict[str, Any], prediction_key: str) -> dict[str, Any]:
     """Pair ground truth with one detector's displayed boxes.
 
@@ -282,49 +206,7 @@ def _stats(record: dict[str, Any], prediction_key: str) -> dict[str, Any]:
     Returns:
         stats: ``gt`` and ``pred`` tallies. A missing prediction list counts as zero.
     """
-    return {"gt": _tally(record.get("gt")), "pred": _tally(record.get(prediction_key))}
-
-
-def _timing_line(milliseconds: Any) -> str:
-    """Format one preprocess time and the FPS it implies.
-
-    Args:
-        milliseconds: Measured time for this image, or ``None``.
-
-    Returns:
-        text: Milliseconds and frames per second, or dashes.
-    """
-    try:
-        value = float(milliseconds)
-    except (TypeError, ValueError):
-        return "處理時間：—　　FPS：—"
-    if value <= 0:
-        return "處理時間：—　　FPS：—"
-    return f"處理時間：{value:.1f} ms　　FPS：{1000.0 / value:.1f}"
-
-
-def _timing(record: dict[str, Any]) -> str:
-    """Format this image's RM-VAES preprocess time.
-
-    Args:
-        record: One manifest image. ``wall_ms`` is absent until a new export.
-
-    Returns:
-        text: Milliseconds and frames per second, or dashes.
-    """
-    return _timing_line(record.get("wall_ms"))
-
-
-def _sci_timing(record: dict[str, Any]) -> str:
-    """Format this image's SCI++ enhancement time.
-
-    Args:
-        record: One manifest image. ``sci_ms`` is the enhancement forward only.
-
-    Returns:
-        text: Milliseconds and frames per second, or dashes.
-    """
-    return _timing_line(record.get("sci_ms"))
+    return {"gt": tally(record.get("gt")), "pred": tally(record.get(prediction_key))}
 
 
 def _case(record: dict[str, Any]) -> dict[str, Any]:
@@ -338,42 +220,28 @@ def _case(record: dict[str, Any]) -> dict[str, Any]:
     """
     return {
         "id": str(record.get("id", "")),
-        "hdr": _first_media(record, "hdr_view"),
-        "isp": _first_media(record, "left_in_view", "left_image"),
-        "sci": _first_media(record, "sci_view", "sci_image"),
-        "clahe": _first_media(record, "clahe_view", "clahe_image"),
-        "mask": _first_media(record, "mask_view", "mask_image"),
-        "output": _first_media(record, "fused_view", "right_image"),
-        "leftDet": _first_media(record, "left_det_view", "left_image"),
-        "sciDet": _first_media(record, "sci_det_view", "sci_image"),
-        "rightDet": _first_media(record, "right_det_view", "right_image"),
+        "hdr": first_media(record, "hdr_view"),
+        "isp": first_media(record, "left_in_view", "left_image"),
+        "sci": first_media(record, "sci_view", "sci_image"),
+        "clahe": first_media(record, "clahe_view", "clahe_image"),
+        "mask": first_media(record, "mask_view", "mask_image"),
+        "output": first_media(record, "fused_view", "right_image"),
+        "leftDet": first_media(record, "left_det_view", "left_image"),
+        "sciDet": first_media(record, "sci_det_view", "sci_image"),
+        "rightDet": first_media(record, "right_det_view", "right_image"),
         "leftStats": _stats(record, "pred_left"),
         "sciStats": _stats(record, "pred_sci"),
         "rightStats": _stats(record, "pred_right"),
-        "timing": _timing(record),
-        "sciTiming": _sci_timing(record),
+        "timing": timing_line(record.get("wall_ms")),
+        "sciTiming": timing_line(record.get("sci_ms")),
     }
-
-
-def _path_status(path: Path) -> str:
-    """Describe whether a configured path is present.
-
-    Args:
-        path: File or directory to check.
-
-    Returns:
-        status: ``已就緒`` or ``尚未放置``.
-    """
-    if path.exists():
-        return "已就緒"
-    return "尚未放置"
 
 
 def _path_rows(config: dict[str, Any]) -> list[dict[str, str]]:
     """List the folders and weights the export reads.
 
     Args:
-        config: Parsed ``lod_config.json``.
+        config: Parsed ``config.json``.
 
     Returns:
         rows: Label and a short status or path.
@@ -383,12 +251,12 @@ def _path_rows(config: dict[str, Any]) -> list[dict[str, str]]:
     return [
         {"label": "lod_images", "value": str(config["lod_images"])},
         {"label": "解析位置", "value": str(lod_images)},
-        {"label": "ldr-dark", "value": _path_status(lod_images / "ldr-dark")},
-        {"label": "raw-dark", "value": _path_status(lod_images / "raw-dark")},
+        {"label": "ldr-dark", "value": path_status(lod_images / "ldr-dark")},
+        {"label": "raw-dark", "value": path_status(lod_images / "raw-dark")},
         {"label": "detector_weights", "value": str(config["detector_weights"])},
-        {"label": RGB_DARK_WEIGHTS, "value": _path_status(weights / RGB_DARK_WEIGHTS)},
-        {"label": OURS_WEIGHTS, "value": _path_status(weights / OURS_WEIGHTS)},
-        {"label": "SCI++ 權重", "value": f"{_path_status(SCI_WEIGHTS)}　{SCI_WEIGHTS}"},
+        {"label": RGB_DARK_WEIGHTS, "value": path_status(weights / RGB_DARK_WEIGHTS)},
+        {"label": OURS_WEIGHTS, "value": path_status(weights / OURS_WEIGHTS)},
+        {"label": "SCI++ 權重", "value": f"{path_status(SCI_WEIGHTS)}　{SCI_WEIGHTS}"},
     ]
 
 
@@ -431,81 +299,6 @@ def _idle_status(document: dict[str, Any], available: int) -> str:
     return f"目前顯示上次結果。張數最多 {available}。按「開始測試」會重新計算。"
 
 
-_BUDGET_MS = 30.0
-
-
-def _latency_panel(document: dict[str, Any], manifest_dir: Path) -> dict[str, Any] | None:
-    """Pack preprocess timing for the compact page chart.
-
-    Stage rows come from the manifest. Per-image samples come from each
-    record's ``wall_ms``. The matplotlib figure stays available as ``chart``.
-
-    Args:
-        document: Parsed manifest.
-        manifest_dir: Directory that owns the manifest and the chart.
-
-    Returns:
-        panel: Summary, stages, samples, and the original chart URL.
-        ``None`` when this manifest has no timing at all.
-    """
-    protocol = document.get("protocol") or {}
-    latency = protocol.get("latency") or {}
-    samples: list[dict[str, Any]] = []
-    for record in document.get("images") or []:
-        wall = record.get("wall_ms")
-        try:
-            milliseconds = float(wall)
-        except (TypeError, ValueError):
-            continue
-        if milliseconds <= 0:
-            continue
-        samples.append({"id": str(record.get("id", "")), "ms": round(milliseconds, 2)})
-    stages: list[dict[str, Any]] = []
-    for stage in latency.get("stages") or []:
-        name = stage.get("name")
-        try:
-            stages.append(
-                {
-                    "name": str(name),
-                    "p50Ms": round(float(stage["p50_ms"]), 2),
-                    "p99Ms": round(float(stage["p99_ms"]), 2),
-                }
-            )
-        except (KeyError, TypeError, ValueError):
-            continue
-    p50 = latency.get("p50_ms")
-    p99 = latency.get("p99_ms")
-    if p50 is None and p99 is None and not samples and not stages:
-        return None
-    return {
-        "n": latency.get("n") or len(samples),
-        "p50Ms": p50,
-        "p99Ms": p99,
-        "budgetMs": _BUDGET_MS,
-        "stages": stages,
-        "samples": samples,
-        "chart": _chart_url(manifest_dir, protocol),
-    }
-
-
-def _chart_url(manifest_dir: Path, protocol: dict[str, Any]) -> str | None:
-    """Point at the latency chart when this manifest has one.
-
-    Args:
-        manifest_dir: Directory that owns the manifest and the chart.
-        protocol: Manifest protocol block.
-
-    Returns:
-        url: Media URL, or ``None`` when the file is absent.
-    """
-    name = (protocol.get("latency") or {}).get("chart")
-    if not name:
-        return None
-    if not (manifest_dir / str(name)).is_file():
-        return None
-    return _media(str(name))
-
-
 def build() -> dict[str, Any]:
     """Assemble the payload the comparison page renders.
 
@@ -542,8 +335,8 @@ def build() -> dict[str, Any]:
         "available": available,
         "conf": conf,
         "metrics": metric_rows(protocol),
-        "latency": _latency_panel(document, manifest_path.parent),
-        "chart": _chart_url(manifest_path.parent, protocol),
+        "latency": latency_panel(document, manifest_path.parent),
+        "chart": chart_url(manifest_path.parent, protocol),
         "paths": _path_rows(config),
         "cases": [_case(record) for record in document.get("images", [])],
     }
