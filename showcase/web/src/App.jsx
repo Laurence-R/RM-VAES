@@ -7,6 +7,7 @@ import {
   LatencyBars,
   OperatorPanel,
   Presenter,
+  RunDialog,
   Section,
   SiteHeader,
   Stat,
@@ -133,6 +134,7 @@ export default function App() {
   const [showGt, setShowGt] = useState(false);
   const [presenting, setPresenting] = useState(false);
   const [withSci, setWithSci] = useState(true);
+  const [runOpen, setRunOpen] = useState(false);
   const picked = useRef(false);
   const runner = useRunner(page, (data) => {
     setPage(data);
@@ -144,6 +146,7 @@ export default function App() {
       picked.current = true;
       setIndex(page.featured?.[0] ?? 0);
       if (window.location.hash === "#present" && page.cases?.length) setPresenting(true);
+      if (window.location.hash === "#run") setRunOpen(true);
     }
   }, [page]);
 
@@ -168,7 +171,26 @@ export default function App() {
 
   return (
     <>
-      <SiteHeader current="lod" onPresent={openPresenter} presentDisabled={!cases.length} />
+      <SiteHeader
+        current="lod"
+        onPresent={openPresenter}
+        presentDisabled={!cases.length}
+        onRun={() => {
+          if (!runner.running) runner.setLimit(Math.min(4, page?.ceiling || 4));
+          setRunOpen(true);
+        }}
+        runner={runner}
+      />
+      <RunDialog
+        open={runOpen}
+        onClose={() => setRunOpen(false)}
+        runner={runner}
+        page={page}
+        unit="張"
+        title="開始處理測試集"
+        intro="從測試集取出成對的影像，依序跑三種流程（一般相機處理、SCI++、RM-VAES）、計算指標與各階段延遲，完成後整頁會更新。"
+        resultHref="compare"
+      />
       <main className="page">
         {error ? <p className="error">{error}</p> : null}
         <Hero headline={headline} />

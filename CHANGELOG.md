@@ -11,6 +11,7 @@
 
 ### Added
 
+- LOD 頁首的「開始處理」按鈕：開啟確認視窗，可選 4／12／50／全部或自訂張數（預設 4），顯示進度條，完成後可直接跳到結果；失敗時保留原本的結果。網址帶 `#run` 可直接開啟視窗。
 - 簡報模式：深色全螢幕，鍵盤切換、自動播放，網址帶 `#present` 可直接開啟。
 - `present.build()` 新增 `headline`、`featured`；LOD 的每個 case 新增 `views`、`found`；新增 `metrics.count_matches()`。
 

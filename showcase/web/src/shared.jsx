@@ -58,6 +58,8 @@ export function useRunner(page, onDone) {
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState("");
   const [limit, setLimit] = useState(1);
+  const [progress, setProgress] = useState(null);
+  const [result, setResult] = useState(null);
   useEffect(() => {
     if (page?.limit) setLimit(page.limit);
     if (page?.status) setStatus(page.status);
@@ -68,11 +70,14 @@ export function useRunner(page, onDone) {
     const next = Math.min(Math.max(parseInt(limit, 10) || 1, 1), ceiling);
     setLimit(next);
     setRunning(true);
+    setResult(null);
+    setProgress({ done: 0, total: 0 });
     setStatus("準備中…");
     const timer = setInterval(async () => {
       try {
-        const progress = await fetch("/api/progress").then((response) => response.json());
-        if (progress.message) setStatus(`${progress.message}${progress.total ? `（${progress.done}/${progress.total}）` : ""}`);
+        const poll = await fetch("/api/progress").then((response) => response.json());
+        if (poll.message) setStatus(`${poll.message}${poll.total ? `（${poll.done}/${poll.total}）` : ""}`);
+        setProgress({ done: poll.done || 0, total: poll.total || 0 });
       } catch {
         /* the run request still owns the result */
       }
@@ -86,23 +91,33 @@ export function useRunner(page, onDone) {
       const data = await response.json();
       if (!response.ok) {
         setStatus(data.detail || "中斷");
+        setResult("error");
         return;
       }
       setStatus(data.status || "");
-      if (data.ok) onDone(data);
+      if (data.ok) {
+        onDone(data);
+        setResult("ok");
+      } else {
+        setResult("error");
+      }
     } catch {
       setStatus("無法連線到服務。");
+      setResult("error");
     } finally {
       clearInterval(timer);
       setRunning(false);
     }
   }
-  return { running, status, limit, setLimit, start };
+  return { running, status, limit, setLimit, start, progress, result, clearResult: () => setResult(null) };
 }
 
 /* ---------- layout ---------- */
 
-export function SiteHeader({ current, onPresent, presentDisabled }) {
+export function SiteHeader({ current, onPresent, presentDisabled, onRun, runner }) {
+  const label = runner?.running
+    ? `處理中 ${runner.progress?.total ? `${runner.progress.done}/${runner.progress.total}` : "…"}`
+    : "開始處理";
   return (
     <header className="site-header">
       <div className="brand">
@@ -116,10 +131,105 @@ export function SiteHeader({ current, onPresent, presentDisabled }) {
         <a className={current === "lod" ? "active" : ""} href={pageUrl("lod")}>① 測試集驗證</a>
         <a className={current === "rod" ? "active" : ""} href={pageUrl("rod")}>② 真實夜間道路</a>
       </nav>
-      <button type="button" className="present-btn" onClick={onPresent} disabled={presentDisabled}>
+      {onRun ? (
+        <button type="button" className={runner?.running ? "run-btn busy" : "run-btn"} onClick={onRun}>
+          {runner?.running ? "⏳ " : "⚡ "}
+          {label}
+        </button>
+      ) : null}
+      <button type="button" className={onRun ? "present-btn solo" : "present-btn"} onClick={onPresent} disabled={presentDisabled}>
         ▶ 簡報模式
       </button>
     </header>
+  );
+}
+
+/** Confirm-then-run dialog: pick how many items, watch progress, jump to the result. */
+export function RunDialog({ open, onClose, runner, page, unit, title, intro, resultHref }) {
+  const total = page?.ceiling || 1;
+  const disabled = !page || page.available < 1;
+  const presets = [...new Set([Math.min(4, total), Math.min(12, total), Math.min(50, total), total])];
+  const { running, result, progress } = runner;
+  const percent = progress?.total ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0;
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (event) => {
+      if (event.key === "Escape" && !running) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, running, onClose]);
+
+  if (!open) return null;
+  const close = () => {
+    runner.clearResult();
+    onClose();
+  };
+  return (
+    <div className="modal-back" onMouseDown={(event) => event.target === event.currentTarget && !running && close()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+        <h3>{title}</h3>
+        {result === "ok" ? (
+          <>
+            <p className="modal-done">✓ 處理完成，頁面已更新為這次的結果。</p>
+            <p className="quiet small">{runner.status}</p>
+            <div className="modal-actions">
+              <button type="button" className="primary" onClick={() => { close(); if (resultHref) window.location.hash = resultHref; }}>
+                查看結果
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="quiet">{intro}</p>
+            <div className="presets" role="group" aria-label={`選擇${unit}數`}>
+              {presets.map((value) => (
+                <button
+                  type="button"
+                  key={value}
+                  className={Number(runner.limit) === value ? "preset on" : "preset"}
+                  disabled={running || disabled}
+                  onClick={() => runner.setLimit(value)}
+                >
+                  {value === total ? `全部 ${value}` : value}
+                </button>
+              ))}
+              <label className="preset-input">
+                自訂
+                <input
+                  type="number"
+                  min={1}
+                  max={total}
+                  value={runner.limit}
+                  disabled={running || disabled}
+                  onChange={(event) => runner.setLimit(event.target.value)}
+                />
+                {unit}
+              </label>
+            </div>
+            {running ? (
+              <div className="progress" aria-live="polite">
+                <div className="progress-track"><i style={{ width: `${percent}%` }} /></div>
+                <p>{runner.status}</p>
+              </div>
+            ) : (
+              <p className={result === "error" ? "modal-error" : "modal-warn"}>
+                {result === "error"
+                  ? `✗ ${runner.status || "處理失敗"}（原本的結果仍保留）`
+                  : `會重新計算並覆蓋目前顯示的結果。${unit}數越多越久，開始後無法中止。`}
+              </p>
+            )}
+            <div className="modal-actions">
+              <button type="button" onClick={close} disabled={running}>取消</button>
+              <button type="button" className="primary" onClick={runner.start} disabled={running || disabled}>
+                {running ? "處理中…" : result === "error" ? "重試" : "開始處理"}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 
