@@ -17,12 +17,13 @@ flowchart LR
     datasets["datasets/：rod、lod"]
     eval["eval/：metrics、detection"]
     baselines["baselines/：sci_pp"]
+    experiment["experiment/：run、environment"]
   end
   scripts["scripts/*"] --> core
   baselines -. importlib .-> sci["third_party/SCI (submodule)"]
 ```
 
-依賴只能往箭頭方向走：`rmvaes` 不 import `scripts`。`pipeline` 不依賴 `eval`、`baselines`、`datasets`；評估與對照方法是管線之外的工具，改它們不會影響管線輸出。
+依賴只能往箭頭方向走：`rmvaes` 不 import `scripts`。`pipeline` 不依賴 `eval`、`baselines`、`datasets`、`experiment`；評估、對照方法與實驗紀錄是管線之外的工具，改它們不會影響管線輸出。
 
 ## 核心管線（`rmvaes/pipeline.py`）
 
@@ -63,6 +64,42 @@ caller stream ◄── 兩條都結束 ── GASGB-Fusion → Reinhard
 - `linear_tm_gpu` 等同 OpenCV `createTonemap`：逐張 min-max，再套 gamma。
 - `reinhard_tm_gpu` 等同 OpenCV `createTonemapReinhard`，差別只在亮度權重用正確的 RGB 順序。OpenCV 會把 BGR 資料當成 RGB 來算灰階。`tests/test_tonemap.py` 會鎖住這兩項等價性。
 
+## 實驗紀錄（`rmvaes/experiment/`）
+
+工具組合與理由見 `docs/STATUS.md` 決策紀錄（2026-11-24）：Hydra 管設定，MLflow（本機 SQLite）加 run 資料夾管紀錄。**run 資料夾是事實來源**，MLflow 只是比較用的檢視；資料庫壞了或刪掉，都能從 run 資料夾重建。
+
+```python
+from omegaconf import OmegaConf
+from rmvaes.experiment import start_run
+
+with start_run(name="lr-seed0", experiment="main-table",
+               config=OmegaConf.to_container(cfg, resolve=True),
+               files={"dataset_manifest": manifest_path}) as run:
+    ...  # 訓練、評估
+    run.log_metrics("test", overall={"map50": 0.632}, per_class={"car": {"map50": 0.81}})
+```
+
+每次 run 寫到 `runs/<YYYY-MM-DD>-<name>/`（`runs/` 不進版控）：
+
+| 檔案 | 內容 | 何時寫 |
+| --- | --- | --- |
+| `run.json` | 名稱、experiment、`status`（`running` / `finished` / `failed`）、開始與結束時間（本地時區）、耗時、命令列、tags、錯誤訊息 | 開始時寫 `running`，結束時更新 |
+| `config.json` | 解析後的完整設定，必須能轉成 JSON | 開始 |
+| `git.json` | `commit`、`branch`、`dirty`、`untracked`（未追蹤檔案的清單，**不含內容**） | 開始 |
+| `git.diff` | 相對 `HEAD` 的未提交修改；乾淨時是空檔 | 開始 |
+| `environment.json` | Python、作業系統、套件版本、CUDA / cuDNN / 驅動 / GPU，以及 segmenter 權重、TensorRT engine、`uv.lock` 與 `files=` 指定檔案的 SHA-256 | 開始 |
+| `metrics.json` | `{split: {overall: {...}, per_class: {類別: {...}}}}`；值是數字或 `null` | `log_metrics()` |
+| `run.log` | 這個 run 期間的 Python logging（含 ultralytics）；`print` 不會進來 | 全程 |
+
+設計規則：
+
+- **不覆蓋結果。** 資料夾已存在、或同一個 split 的指標寫第二次，都會直接丟例外。要重跑就換名字（例如加 seed）。
+- **名稱與 experiment 沒有預設值。** 名稱只能用英數字與 `. _ = -`。
+- **先寫檔、再同步 MLflow。** MLflow 在 run 開始時就開啟（所以 ultralytics 的訓練曲線會進同一筆），tracking URI 一律明確設成 `sqlite:///runs/mlflow.db`，並同步設定 `MLFLOW_TRACKING_URI` 與 `MLFLOW_KEEP_RUN_ACTIVE=1`，離開時還原。ultralytics 的 callback 會沿用已開啟的 run，但訓練結束時會呼叫 `mlflow.end_run()`，除非設了後者；沒設的話，訓練後才寫的指標會悄悄開出第二筆 run。ultralytics 也會用自己的訓練參數呼叫 `log_params`，若和設定的鍵同名但值不同，MLflow 會拒絕，接訓練腳本（#5）時要留意。params 是攤平後的設定（`clahe.clip`），指標名稱是 `<split>/overall/<name>` 與 `<split>/class/<類別>/<name>`，tags 有 `git.commit`、`git.dirty`、`run_dir`。
+- **`status` 停在 `running`，但程序已不在了**，代表被中斷（當機或手動結束）；例外會寫成 `failed`。
+- **`dirty` 為真時，只靠 commit 重現不了。** 未追蹤檔案的內容不在 `git.diff` 裡，要先 commit 再跑正式實驗。
+- 看比較表：`uv run mlflow ui --backend-store-uri sqlite:///runs/mlflow.db`（http://127.0.0.1:5000）。
+
 ## 評估與對照方法
 
 ### 偵測評估（`rmvaes/eval/`）
@@ -84,5 +121,6 @@ caller stream ◄── 兩條都結束 ── GASGB-Fusion → Reinhard
 | 讓超參數隨場景調整（論文後續工作） | 在 `rmvaes/enhance.py` 新增函式，從 `pipeline.py` 傳參數進去；預設值要能重現現在的輸出 |
 | 新的輸入格式（例如影片、其他 RAW） | 在 `rmvaes/datasets/` 新增 reader，回傳 `(3, H, W)` float32 RGB `[0, 1]` |
 | 新增一個對照方法 | 在 `rmvaes/baselines/` 新增模組，介面比照 `sci_pp`（`load_model`、`warmup`、`enhance_bgr` 回傳影像與毫秒）；上游程式放 `third_party/` 當 submodule |
+| 新增 run 要記錄的東西 | 在 `rmvaes/experiment/environment.py` 加收集函式，由 `run.start_run` 寫成檔案；需要雜湊的檔案先用 `files=` 傳入，不必改程式 |
 | 新增一個評估指標 | `rmvaes/eval/metrics.py` 寫純函式，並在 `tests/test_metrics.py` 補測試 |
 | 換分割模型 | 把 `.pt` 放進 `weights/`，執行 `scripts/export_engine.py`；類別名稱裡必須有 `dark` |
