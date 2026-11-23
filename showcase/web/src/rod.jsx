@@ -14,7 +14,6 @@ import {
   colorOf,
   enterFullscreen,
   exitFullscreen,
-  ms,
   usePage,
   useRunner,
 } from "./shared.jsx";
@@ -27,7 +26,6 @@ const SIDES = [
 
 function Hero({ headline }) {
   const h = headline;
-  const ratio = h?.width && h?.height ? ((h.width * h.height) / (1200 * 800)).toFixed(1) : null;
   const times = h?.linearTotal ? (h.fusedTotal / h.linearTotal).toFixed(1) : null;
   return (
     <section className="hero">
@@ -51,11 +49,6 @@ function Hero({ headline }) {
           label="偵測數變多的畫面"
           value={h ? `${h.moreFrames} / ${h.n}` : "—"}
           sub={h ? `變少的只有 ${h.fewerFrames} 幀` : ""}
-        />
-        <Stat
-          label="每幀前處理時間（中位數）"
-          value={ms(h?.p50Ms)}
-          sub={ratio ? `${h.width}×${h.height} 全解析度，像素量約為 LOD 影像的 ${ratio} 倍` : ""}
         />
         <Stat label="即插即用" value="偵測器不必重訓" sub="直接接在現成 YOLO26l 前面，偵測器權重完全不變" />
       </div>
