@@ -4,21 +4,22 @@
 
 ## [Unreleased]
 
+### Removed
+
+- 展示頁 `showcase/`（LOD、ROD 兩頁、FastAPI server、React 前端、匯出流程）。專案回到研究階段。
+- 依賴 `fastapi`、`uvicorn`，dev 依賴 `httpx`；CI 的前端建置 job。
+
 ### Changed
 
-- 兩個展示頁改成給專題評審看的版面：開頭先講結論並列出重點數字，接著是精選案例、三種流程逐張比較（偵測框改用 SVG 畫在全解析度圖上，可疊上正確答案）、前後拖曳對照、方法圖解、完整指標。兩頁之間有導覽列。
-- 重新匯出的按鈕與路徑資訊收進右下角的操作員面板。
-- ROD 頁首不再顯示「每幀前處理時間（中位數）」，頂部數字卡改為三張。
+- 研究用得到的模組搬進核心套件：
+  - `showcase/common/metrics.py` → `rmvaes/eval/metrics.py`
+  - `showcase/common/detection.py` → `rmvaes/eval/detection.py`，並加入原本在 LOD 匯出裡的 `load_class_names()`、`read_yolo_gt()`
+  - `showcase/lod/sci_pp.py` → `rmvaes/baselines/sci_pp.py`
+  - `showcase/lod/pairing.py` → `rmvaes/datasets/lod.py`（拿掉依賴展示頁設定的 `paired_image_count()`）
 
 ### Added
 
-- LOD 頁首的「開始處理」按鈕：開啟確認視窗，可選 4／12／50／全部或自訂張數（預設 4），顯示進度條，完成後可直接跳到結果；失敗時保留原本的結果。網址帶 `#run` 可直接開啟視窗。
-- 簡報模式：深色全螢幕，鍵盤切換、自動播放，網址帶 `#present` 可直接開啟。
-- `present.build()` 新增 `headline`、`featured`；LOD 的每個 case 新增 `views`、`found`；新增 `metrics.count_matches()`。
-
-### Fixed
-
-- 流程圖的箭頭頭部跑到頁面頂端（`.head` CSS class 撞名）。
+- `tests/test_detection.py`：YOLO 標註讀取與類別對應。
 
 ## [0.2.0] - 2026-11-17
 

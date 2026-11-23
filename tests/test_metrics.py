@@ -1,8 +1,8 @@
-"""Detection metrics used by the LOD comparison page."""
+"""Detection metrics in rmvaes.eval."""
 
 import pytest
 
-from showcase.common.metrics import average_precision, box_iou, count_matches, percentile, score_detector
+from rmvaes.eval.metrics import average_precision, box_iou, count_matches, percentile, score_detector
 
 
 def test_count_matches_needs_same_class_and_iou():

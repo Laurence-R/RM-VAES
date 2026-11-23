@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from showcase.lod.pairing import pair_folders, pair_key
+from rmvaes.datasets.lod import pair_folders, pair_key
 
 
 def _touch(folder: Path, *names: str) -> None:

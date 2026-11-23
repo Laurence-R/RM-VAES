@@ -2,16 +2,15 @@
 
 These are pure functions, independent of the GPU, and are covered by
 ``tests/test_metrics.py``.
+
+mAP uses 101-point interpolation. Precision, recall, and F1 are class means
+at IoU 0.5, taken at the confidence that maximizes mean F1. Score detections
+from a low confidence (e.g. 0.001) so the precision-recall curve is complete.
 """
 
 from __future__ import annotations
 
 from typing import Any
-
-MAP_NOTE = (
-    "mAP 為 101 點插值。Precision、Recall、F1 為各類別平均，IoU 0.5，"
-    "取 F1 最高的信心。計分信心從 0.001 起，頁面顯示仍用設定閾值。"
-)
 
 
 def box_iou(first: list[float], second: list[float]) -> float:
@@ -80,7 +79,7 @@ def _class_boxes(
     """Collect one class of ground truth and predictions in pixel coordinates.
 
     Args:
-        records: Exported image records.
+        records: Image records.
         class_name: Class to keep.
         prediction_key: Scored prediction list on each record.
         size_key: ``(width, height)`` field used to scale normalized ground truth.
@@ -230,10 +229,10 @@ def score_detector(
     maximizes the mean F1 across classes that have ground truth.
 
     Args:
-        records: Exported image records. Ground truth is normalized. Predictions
-            used for scoring live under ``prediction_key`` and are in pixels.
-        prediction_key: ``pred_left_scored`` or ``pred_right_scored``.
-        size_key: ``left_size`` or ``right_size``, as ``(width, height)``.
+        records: Image records with ``id`` and ``gt``. Ground truth is normalized.
+            Predictions used for scoring live under ``prediction_key`` and are in pixels.
+        prediction_key: Record field holding the scored predictions of one method.
+        size_key: Record field holding that method's image ``(width, height)``.
 
     Returns:
         scores: ``map50``, ``map50_95``, ``precision``, ``recall``, and ``f1``,
@@ -280,7 +279,7 @@ def count_matches(
     """Count ground-truth boxes found by a prediction of the same class.
 
     Predictions are taken highest confidence first; each ground-truth box can
-    be matched once. This is the per-image "found x of y" shown to viewers.
+    be matched once. Useful for per-image "found x of y" comparisons.
 
     Args:
         ground_truth: Boxes with ``cls`` and pixel ``xyxy``.
@@ -312,7 +311,7 @@ def percentile(values: list[float], fraction: float) -> float:
     """Return a linear-interpolated percentile.
 
     Args:
-        values: Sample times in milliseconds.
+        values: Samples, e.g. times in milliseconds.
         fraction: Position from ``0`` to ``1``.
 
     Returns:

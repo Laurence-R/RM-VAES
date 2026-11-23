@@ -11,16 +11,12 @@ wheels/
 
 # Virtual environments
 .venv
-node_modules/
 
 # Datasets (never committed; see README「資料」)
 input-images/
 input-videos/
 lod_images/
 rod_images/
-
-# Showcase exports (showcase/output/lod, showcase/output/rod)
-showcase/output/
 
 # Pipeline outputs
 output-images-ours/

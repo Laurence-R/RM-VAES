@@ -1,8 +1,8 @@
-"""SCI++ (TPAMI 2025) inference for the LOD comparison page.
+"""SCI++ (TPAMI 2025) inference, used as an LDR low-light baseline.
 
 The network is the upstream ``Finetunemodel`` in ``third_party/SCI/TPAMI``.
 Test-time enhancement uses that single illumination block. This module only
-loads the weights, times the forward pass, and writes the restored image.
+loads the weights, times the forward pass, and returns the restored image.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def load_model(device: Any) -> Any:
     """Build the single-block SCI++ model and move it to ``device``.
 
     Args:
-        device: Torch device. CUDA is used when the export is on a GPU.
+        device: Torch device.
 
     Returns:
         model: Eval-mode network. ``forward`` returns illumination and the restored image.
@@ -122,7 +122,7 @@ def _rgb_tensor(bgr: np.ndarray, device: Any) -> Any:
     """Turn one OpenCV image into a float RGB batch in ``[0, 1]``.
 
     Args:
-        bgr: Image from ``cv2.imread``. 16-bit LDR is scaled the same way as the page.
+        bgr: Image from ``cv2.imread``. 16-bit input is scaled down to 8-bit.
         device: Destination device.
 
     Returns:
@@ -154,7 +154,7 @@ def enhance_bgr(model: Any, bgr: np.ndarray, device: Any) -> tuple[np.ndarray, f
 
     Args:
         model: Network from :func:`load_model`.
-        bgr: Paired LDR, the same frame baseline shows as ISP.
+        bgr: LDR frame, the same one the baseline detector sees.
         device: Device used for the CUDA events. CPU uses a wall clock.
 
     Returns:

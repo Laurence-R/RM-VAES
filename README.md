@@ -149,16 +149,19 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 │   ├── pipeline.py          #   雙 stream 編排，process_batch() 是唯一入口
 │   ├── batch.py             #   整個資料夾分批處理
 │   ├── benchmark.py         #   CUDA Event 計時與延遲圖
-│   └── datasets/rod.py      #   ROD 無檔頭 24-bit RAW 解碼
+│   ├── datasets/            #   資料集讀取
+│   │   ├── rod.py           #     ROD 無檔頭 24-bit RAW 解碼
+│   │   └── lod.py           #     LOD ldr-dark / raw-dark 依編號配對
+│   ├── eval/                #   偵測評估
+│   │   ├── metrics.py       #     IoU、AP（101 點）、mAP50 / mAP50-95、P / R / F1
+│   │   └── detection.py     #     YOLO 推論、讀 YOLO 標註、COCO → LOD 類別對應
+│   └── baselines/           #   對照方法
+│       └── sci_pp.py        #     SCI++（TPAMI 2025），載入 third_party/SCI
 ├── scripts/                 # 命令列入口
 │   ├── run_pipeline.py      #   資料夾 → LDR
 │   ├── export_engine.py     #   編出 FP16 TensorRT engine
-│   └── benchmark.py         #   重測延遲並繪圖
-├── showcase/                # 展示頁（FastAPI + React）
-│   ├── common/              #   共用：FastAPI 工廠、畫框、指標、manifest
-│   ├── lod/                 #   LOD 對照：Baseline / SCI++ / Ours
-│   ├── rod/                 #   ROD 夜間 RAW
-│   └── web/                 #   Vite + React 前端
+│   ├── benchmark.py         #   重測延遲並繪圖
+│   └── regression.py        #   逐位元回歸檢查
 ├── weights/                 # 所有 .pt 權重（engine 也放這裡，不進版控）
 ├── third_party/SCI/         # SCI++ 上游（git submodule）
 ├── tests/                   # pytest；GPU 測試會在缺少 CUDA 或 engine 時自動略過
@@ -167,15 +170,15 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 └── pyproject.toml
 ```
 
-資料夾 `input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、`showcase/output/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。
+資料夾 `input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。
 
 | 權重 | 用途 |
 | --- | --- |
 | `weights/yolo26n-sem-dark.pt` | 暗部分割，執行管線時必備 |
 | `weights/yolo26n-sem-dark.engine` | `scripts/export_engine.py` 產生，推論時實際載入 |
-| `weights/detectors/rgb-dark.pt` | LOD 展示 Baseline 與 SCI++：暗光 LDR 上微調的偵測器 |
-| `weights/detectors/ours.pt` | LOD 展示 Ours：RM-VAES 影像上微調的偵測器 |
-| `weights/yolo26l.pt` | ROD 展示用的 YOLO26l，不是 LOD 微調權重 |
+| `weights/detectors/rgb-dark.pt` | LOD 的 Baseline 與 SCI++：暗光 LDR 上微調的偵測器 |
+| `weights/detectors/ours.pt` | LOD 的 Ours：RM-VAES 影像上微調的偵測器 |
+| `weights/yolo26l.pt` | ROD 用的 YOLO26l（COCO 預訓練），不是 LOD 微調權重 |
 | `weights/yolo26n-sem.pt` | 微調分割模型時的預訓練起點，執行時不載入 |
 | `weights/yolo26n.pt` | YOLO26n 偵測權重，執行時不載入 |
 | `third_party/SCI/TPAMI/weights/weights_1_3500.pt` | SCI++ 官方權重，隨 submodule 取得 |
@@ -213,53 +216,14 @@ ldr = process_batch(hdr, model).fused                      # (1, 3, H, W)，[0, 
 uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-charts --limit 100
 ```
 
-### LOD 對照
+### 資料集與評估模組
 
-`lod_images/` 需要成對的 `ldr-dark/`、`raw-dark/`，以及計算 mAP 用的 `labels/`、`data.yaml`。Baseline 是暗光 LDR 配 `rgb-dark.pt`；SCI++ 用同一張 LDR 增強後再配 `rgb-dark.pt`；Ours 是 HDR 經過 RM-VAES 再配 `ours.pt`。路徑設定在 `showcase/lod/config.json`。
+- **LOD**：`lod_images/` 需要成對的 `ldr-dark/`、`raw-dark/`，以及計算 mAP 用的 `labels/`、`data.yaml`。`rmvaes.datasets.lod.pair_folders()` 依檔名開頭的編號配對。論文的三條流程：Baseline 是暗光 LDR 配 `rgb-dark.pt`；SCI++ 用同一張 LDR 增強後再配 `rgb-dark.pt`；Ours 是 HDR 經過 RM-VAES 再配 `ours.pt`。
+- **ROD**：`rod_images/` 放無檔頭 RAW，單幀 2880×1856、RGGB、每像素 3 bytes，用 `rmvaes.datasets.rod.load_rod_frame()` 讀取。
+- **評估**：`rmvaes.eval.detection` 負責跑 YOLO 與讀 YOLO 標註；`rmvaes.eval.metrics.score_detector()` 算 mAP50、mAP50-95、P、R、F1。
+- **對照方法**：`rmvaes.baselines.sci_pp`（需要 `third_party/SCI` submodule）。
 
-```bash
-uv run python -m showcase.lod.export --limit 4    # 只匯出，不開頁面
-uv run python -m showcase.lod                     # http://127.0.0.1:7860
-```
-
-頁面開啟後會讀上一次的 manifest（`showcase/output/lod/`）。按下「開始測試」會重新匯出並更新表格與圖片。
-
-### ROD 夜間 RAW
-
-`rod_images/` 放無檔頭 RAW。單幀 2880×1856、RGGB、每像素 3 bytes。左右都從同一張 HDR 輸入。左側經 ISP 後給 YOLO26l；右側 with RM-VAES 把原始、CLAHE 增強與 Mask 送進 GASGB-Fusion。兩邊的偵測器都是 `yolo26l.pt`。路徑設定在 `showcase/rod/config.json`。
-
-```bash
-uv run python -m showcase.rod.export --limit 1
-uv run python -m showcase.rod                     # http://127.0.0.1:7861
-```
-
-頁面開啟後會讀上一次的 manifest（`showcase/output/rod/`）。按下「開始處理」會重新匯出。
-
-### 給評審看
-
-![簡報模式](docs/showcase.png)
-
-兩個頁面是為專題評審設計的。頂端導覽列可以在「① 測試集驗證」和「② 真實夜間道路」之間切換。
-
-- **瀏覽模式**：依序是結論與四個重點數字、精選案例（RM-VAES 多找到最多物件的畫面）、三種流程的逐張比較、前後拖曳對照、方法圖解、完整指標與延遲。
-- **簡報模式**：按右上角「▶ 簡報模式」，或直接開 `http://127.0.0.1:7860/#present`。全螢幕深色、只留大圖與大數字。
-  - `←` `→`：切換案例
-  - 空白鍵：自動播放。ROD 頁每 0.6 秒換一幀，看起來像行車影片。
-  - `G`：疊上正確答案
-  - `S`：隱藏或顯示 SCI++
-  - `Esc`：離開
-- **操作員面板**：右下角的 ⚙。重新匯出、路徑與權重都收在這裡，評審預設看不到。
-
-### 前端
-
-頁面由 FastAPI 直接提供 `showcase/web/dist/`。改了 `showcase/web/src/` 之後要重新建置：
-
-```bash
-cd showcase/web
-npm install
-npm run build                 # 產生 dist/
-npm run dev                   # 開發模式，API 轉到 7860；ROD 用 API_PORT=7861 npm run dev
-```
+實驗腳本與結果管理還在規劃中，見 [`docs/STATUS.md`](docs/STATUS.md)。
 
 ## 開發
 

@@ -1,5 +1,0 @@
-{
-  "lod_images": "./lod_images",
-  "detector_weights": "./weights/detectors",
-  "conf": 0.25
-}

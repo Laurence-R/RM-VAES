@@ -14,24 +14,15 @@ flowchart LR
     segmenter --> pipeline
     pipeline --> batch
     pipeline --> benchmark
-    datasets_rod["datasets/rod"]
+    datasets["datasets/：rod、lod"]
+    eval["eval/：metrics、detection"]
+    baselines["baselines/：sci_pp"]
   end
   scripts["scripts/*"] --> core
-  subgraph sc["showcase/"]
-    common["common/：server 工廠、drawing、metrics、payload、detection"]
-    lod["lod/：export、present、server、sci_pp、pairing"]
-    rod["rod/：export、present、server"]
-    web["web/：React (Vite)"]
-  end
-  lod --> common
-  rod --> common
-  sc --> core
-  lod -. importlib .-> sci["third_party/SCI (submodule)"]
-  web -- "/api/*、/media/*" --> lod
-  web -- "/api/*、/media/*" --> rod
+  baselines -. importlib .-> sci["third_party/SCI (submodule)"]
 ```
 
-依賴只能往箭頭方向走：`rmvaes` 不 import `showcase` 或 `scripts`；`showcase/common` 不 import `lod` 或 `rod`。
+依賴只能往箭頭方向走：`rmvaes` 不 import `scripts`。`pipeline` 不依賴 `eval`、`baselines`、`datasets`；評估與對照方法是管線之外的工具，改它們不會影響管線輸出。
 
 ## 核心管線（`rmvaes/pipeline.py`）
 
@@ -72,62 +63,18 @@ caller stream ◄── 兩條都結束 ── GASGB-Fusion → Reinhard
 - `linear_tm_gpu` 等同 OpenCV `createTonemap`：逐張 min-max，再套 gamma。
 - `reinhard_tm_gpu` 等同 OpenCV `createTonemapReinhard`，差別只在亮度權重用正確的 RGB 順序。OpenCV 會把 BGR 資料當成 RGB 來算灰階。`tests/test_tonemap.py` 會鎖住這兩項等價性。
 
-## 展示頁（`showcase/`）
+## 評估與對照方法
 
-每個頁面都由三個部分組成：
+### 偵測評估（`rmvaes/eval/`）
 
-1. **export**（`showcase/<page>/export.py`）：跑模型，把圖寫到 `showcase/output/<page>/images/`，最後寫出 `manifest.json`。可以獨立用 `python -m showcase.<page>.export --limit N` 執行。
-2. **present**（`showcase/<page>/present.py`）：讀 manifest，組成頁面要的 JSON（`build()`）。只做格式轉換，不跑模型。
-   頁面給評審看的欄位：`headline`（摘要卡片用的原始數值）、`featured`（精選案例的 index）。LOD 的每個 case 另外有 `views.{baseline,sci,ours}`（全尺寸圖的 URL、`size`、像素座標的 `pred` 與 `gt`，由前端用 SVG 畫框）和 `found`（各流程以 IoU 0.5 找到的正確物件數，見 `metrics.count_matches`）。
-3. **server**（`showcase/<page>/server.py`）：呼叫 `showcase.common.server.create_app(PageSpec(...))`。`python -m showcase.<page>` 用來啟動。
+- `detection.predictions_for(model, source, conf, device)`：跑 Ultralytics YOLO，回傳 `{cls, conf, xyxy}`（像素座標）。`map_names=True` 時把 COCO 類別改成 LOD 名稱（`motorcycle` → `motorbike` 等）。
+- `detection.load_class_names(data.yaml)`、`detection.read_yolo_gt(label, names)`：讀 YOLO 標註，回傳正規化座標的 `{cls, xyxy, normalized}`。
+- `metrics.score_detector(records, prediction_key, size_key)`：每筆 record 需要 `id`、`gt`（正規化）、`prediction_key` 欄位（像素座標），以及 `size_key` 欄位 `(width, height)`。回傳 `map50`、`map50_95`、`precision`、`recall`、`f1`。mAP 是 101 點插值；P / R / F1 是 IoU 0.5 下各類別平均，取平均 F1 最高的信心。計分時偵測信心要從很低（例如 0.001）開始，PR 曲線才完整。
+- `metrics.count_matches`、`metrics.percentile`：單張找到幾個物件、延遲百分位數。
 
-### 前端（`showcase/web/src/`）
+### 對照方法（`rmvaes/baselines/`）
 
-- `shared.jsx`：兩頁共用的元件，包括頁首導覽、數字卡、`BoxImage`（SVG 畫框）、`CompareSlider`、`CasePicker`、`HowItWorks`、`LatencyBars`、`Presenter`（簡報模式，處理鍵盤與全螢幕）、`OperatorPanel`（重新匯出）。
-- `App.jsx`（LOD）、`rod.jsx`（ROD）：各頁的版面與文案。網址帶 `#present` 會直接開啟簡報模式。
-- 兩頁在不同的埠（7860 / 7861），頁首的導覽連結用 `location.hostname` 加上對方的埠號。
-
-### HTTP API（兩頁相同）
-
-| 方法 | 路徑 | 說明 |
-| --- | --- | --- |
-| GET | `/api/showcase` | `present.build()` 的結果；匯出進行中時，`status` 會換成目前的進度訊息 |
-| GET | `/api/progress` | `{running, ok, done, total, message}` |
-| POST | `/api/run` | body `{"limit": n}`。同時只允許一個 run，重複呼叫回 409；跑完回傳新的 payload |
-| GET | `/media/{path}` | manifest 所在資料夾底下的檔案；路徑跳出這個資料夾時一律回 404 |
-| GET | `/` | `web/dist/index.html`（LOD）或 `rod.html`（ROD） |
-
-### LOD manifest（`showcase/output/lod/manifest.json`）
-
-`protocol`：
-
-- `source`：`export` 或 `fixture`。
-- `conf`：信心閾值。
-- 指標：`{map50, map50_95, precision, recall, f1}_{left, sci, right}`，值在 `[0, 1]`；沒有標註時為 `null`。
-- `fps_sci`。
-- `latency`：`{n, p50_ms, p99_ms, stages[{name, p50_ms, p99_ms}], chart, resources}`。
-- `exported_count`、`paired_count`、`limit`。
-
-`images[]`：
-
-- `id`：配對編號。
-- 全尺寸圖：`left_image`（ISP LDR）、`sci_image`、`right_image`（RM-VAES 輸出）、`clahe_image`、`mask_image`。
-- 頁面用的縮圖：`*_view`、`*_det_view`、`hdr_view`。
-- 偵測框：`gt` 為正規化座標的 xyxy；`pred_left`、`pred_sci`、`pred_right` 為像素座標，已依 `conf` 過濾。
-- 時間：`wall_ms`（RM-VAES）、`sci_ms`。
-
-`left` = Baseline（`rgb-dark.pt`）、`sci` = SCI++ → `rgb-dark.pt`、`right` = Ours L-R（`ours.pt`）。
-
-### ROD manifest（`showcase/output/rod/manifest.json`）
-
-`protocol`：`limit`、`available`、`exported`、`conf`、`width`、`height`、`full_scale`、`bit_depth`、`skipped`、`detector`、`latency`。
-
-`images[]`：
-
-- 全尺寸圖：`linear_image`、`clahe_image`、`mask_image`、`fused_image`。
-- 頁面用的縮圖：`hdr_view`、`linear_view`、`linear_det`、`clahe_view`、`mask_view`、`fused_view`、`fused_det`。
-- 偵測框：`pred_linear`、`pred_fused`，類別名稱保留偵測器原本的 COCO 名稱。
-- `wall_ms`、`full_scale`、`bit_depth`。
+- `sci_pp`：SCI++（TPAMI 2025）。用 importlib 載入 `third_party/SCI/TPAMI/model.py` 的 `Finetunemodel`，權重是 submodule 內的 `weights_1_3500.pt`。`enhance_bgr()` 回傳還原影像與 forward 時間（CUDA Event）。上游程式不要修改。
 
 ## 擴充指南
 
@@ -136,6 +83,6 @@ caller stream ◄── 兩條都結束 ── GASGB-Fusion → Reinhard
 | 改 CLAHE、σ 等超參數 | `rmvaes/config.py`。這算演算法變更：重新 record regression，並更新 STATUS 決策紀錄 |
 | 讓超參數隨場景調整（論文後續工作） | 在 `rmvaes/enhance.py` 新增函式，從 `pipeline.py` 傳參數進去；預設值要能重現現在的輸出 |
 | 新的輸入格式（例如影片、其他 RAW） | 在 `rmvaes/datasets/` 新增 reader，回傳 `(3, H, W)` float32 RGB `[0, 1]` |
-| LOD 頁加一個比較方法 | `showcase/lod/export.py`：多跑一條流程，寫入 `<metric>_<key>` 與 `pred_<key>`；`present.py` 的 `metric_rows`、`_case`；`web/src/App.jsx` |
-| 新增一個展示頁 | 建 `showcase/<name>/`，裡面放 `settings`、`export`、`present`、`server`、`__main__`，server 用 `create_app(PageSpec(...))`；在 Vite 加一個 entry |
+| 新增一個對照方法 | 在 `rmvaes/baselines/` 新增模組，介面比照 `sci_pp`（`load_model`、`warmup`、`enhance_bgr` 回傳影像與毫秒）；上游程式放 `third_party/` 當 submodule |
+| 新增一個評估指標 | `rmvaes/eval/metrics.py` 寫純函式，並在 `tests/test_metrics.py` 補測試 |
 | 換分割模型 | 把 `.pt` 放進 `weights/`，執行 `scripts/export_engine.py`；類別名稱裡必須有 `dark` |

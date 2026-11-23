@@ -6,7 +6,7 @@ body:
     id: area
     attributes:
       label: 範圍
-      options: [rmvaes 核心管線, TensorRT / engine, scripts, LOD 展示頁, ROD 展示頁, 前端, 其他]
+      options: [rmvaes 核心管線, TensorRT / engine, 評估 / 對照方法, 資料集讀取, scripts, 其他]
     validations:
       required: true
   - type: textarea

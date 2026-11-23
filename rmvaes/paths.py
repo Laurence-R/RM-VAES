@@ -1,4 +1,4 @@
-"""Repository locations shared by the pipeline, the scripts, and the showcase."""
+"""Repository locations shared by the pipeline and the scripts."""
 
 from __future__ import annotations
 

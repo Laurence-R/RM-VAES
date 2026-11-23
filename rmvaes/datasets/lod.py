@@ -1,13 +1,11 @@
-"""Pair ``ldr-dark`` and ``raw-dark`` images by their leading number."""
+"""LOD dataset: pair ``ldr-dark`` and ``raw-dark`` images by their leading number."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any
 
-from rmvaes.paths import resolve_repo_path
-from showcase.lod.settings import IMAGE_EXTENSIONS, load_config
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 
 _LEADING_NUMBER = re.compile(r"^(\d+)")
 
@@ -103,22 +101,3 @@ def pair_folders(
     if not pairs and not problems:
         problems.append(f"資料夾裡沒有可配對的影像：{ldr_dir}")
     return pairs, problems
-
-
-def paired_image_count(config: dict[str, Any] | None = None) -> int:
-    """Count LDR and RAW images that share a leading number.
-
-    Args:
-        config: Parsed ``config.json``. Loaded when omitted.
-
-    Returns:
-        count: Pairs the export can run. ``0`` when a folder is missing.
-    """
-    parsed = load_config() if config is None else config
-    lod_images = resolve_repo_path(str(parsed["lod_images"]))
-    ldr_dir = lod_images / "ldr-dark"
-    raw_dir = lod_images / "raw-dark"
-    if not ldr_dir.is_dir() or not raw_dir.is_dir():
-        return 0
-    pairs, _problems = pair_folders(ldr_dir, raw_dir)
-    return len(pairs)

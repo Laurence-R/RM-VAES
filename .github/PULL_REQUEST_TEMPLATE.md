@@ -6,7 +6,7 @@
 
 - [ ] 演算法變更（輸出影像會改變）
 - [ ] 重構或效能（輸出必須逐位元相同）
-- [ ] 展示頁或前端
+- [ ] 評估、對照方法或實驗腳本（管線輸出不變）
 - [ ] 文件、CI、雜項
 
 ## 檢查
@@ -16,7 +16,7 @@
 - [ ] 動到 `rmvaes/`：`scripts/regression.py compare` 顯示 `ALL IDENTICAL`，或在下面說明預期的差異
 - [ ] 已更新 `docs/STATUS.md`（完成項目、新待辦、決策）
 - [ ] 使用者看得到的改動已寫進 `CHANGELOG.md` 的 `[Unreleased]`
-- [ ] 改了 `present.py` 的 JSON key 的話，前端也一起改，並重新 `npm run build`
+- [ ] 有新的實驗數字的話，記在 `docs/STATUS.md`，不覆蓋 README 的論文表格
 
 ## 數值或延遲的影響
 

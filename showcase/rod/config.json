@@ -1,5 +1,0 @@
-{
-  "rod_images": "./rod_images",
-  "detector_weights": "./weights/yolo26l.pt",
-  "conf": 0.25
-}
