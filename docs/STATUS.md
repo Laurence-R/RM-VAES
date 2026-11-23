@@ -3,31 +3,34 @@
 > 每完成一個任務就更新這份文件，讓下一位接手的人（或 agent）不用翻 git log 就能知道現況。
 > 格式：日期用 YYYY-MM-DD；待辦依優先度排列；決策只增加、不刪除。
 
-**最後更新**：2026-11-24　｜　**版本**：0.2.0　｜　**工作分支**：`research/remove-showcase`（從 `showcase/lod` 分出）
+**最後更新**：2026-11-24　｜　**版本**：0.2.0　｜　**工作分支**：`research/remove-showcase`（PR #19 → `main`）
 
 ## 目前狀態
 
 - 核心管線（L-R）可以用，TensorRT FP16 分割搭配雙 stream，RTX 3080 上單張中位數 12.3 ms。
 - 專案回到研究階段，展示頁（`showcase/`）已移除。研究會用到的部分搬進核心套件：`rmvaes/eval/`（mAP、P/R/F1、YOLO 標註讀取）、`rmvaes/baselines/sci_pp.py`（SCI++）、`rmvaes/datasets/lod.py`（LOD 配對）。
-- **目前沒有可以直接跑的實驗腳本**：原本的 LOD / ROD 評估流程寫在展示頁的 export 裡，已一起刪除（需要時可從 `b5ecd37` 撈 `showcase/lod/export.py` 參考）。見待辦 #1。
+- **目前沒有可以直接跑的實驗腳本**：原本的 LOD / ROD 評估流程寫在展示頁的 export 裡，已一起刪除（需要時可從 `b5ecd37` 撈 `showcase/lod/export.py` 參考）。見 issue #6、#8。
 - 測試：29 個 pytest，其中 CPU 27 個、GPU 2 個；另有 `scripts/regression.py` 做逐位元回歸檢查。
 - CI：`.github/workflows/ci.yml` 已寫好，**還沒在 GitHub 上跑過**，第一次 push 後要確認。
 
-## 待辦（依優先度）
+## 待辦
 
-| # | 項目 | 備註 |
-| --- | --- | --- |
-| 1 | 實驗腳本：LOD 三條流程（Baseline / SCI++ / Ours）跑偵測並算 mAP | 用 `rmvaes.eval`、`rmvaes.baselines`、`rmvaes.datasets.lod` 組成 `scripts/` 下的入口；結果要能重現論文表格 |
-| 2 | 資料與實驗管理 | 決定設定檔格式（例如 Hydra / YAML）、每次實驗的輸出資料夾與紀錄（設定、git commit、數字）、資料集版本；消融實驗要能用設定切換 |
-| 3 | 第一次 push 後確認 CI 綠燈 | CI 要安裝 CUDA 版 torch 與 TensorRT，很肥；太慢的話改成只裝 CPU torch |
-| 3a | 合併回 `main` | 需要在 GitHub 開 PR（這台機器沒有 `gh` CLI） |
-| 3b | ROD 延遲：全解析度 2880×1856 的 P50 是 60 ms，超過 30 ms | 可以考慮先縮小或用 ROI 再處理，屬於演算法變更 |
-| 4 | 移除沒用到的依賴 | 程式沒有 import `hydra-core`（若待辦 #2 選用 Hydra 就保留）、`torchaudio`；`pynvml` 是間接依賴，benchmark 有用到，應該明確宣告 |
-| 5 | 固定偵測器權重、跨資料集驗證 | README「實驗」提到的後續工作 |
-| 6 | 移植到 Jetson Orin，量功耗與吞吐量 | 論文的後續工作 |
-| 7 | CLAHE tile、clip limit、σ 隨場景亮度調整 | 論文的後續工作；擴充方式見 `docs/ARCHITECTURE.md` |
-| 8 | 大型權重改用 Git LFS 或 GitHub Release | 目前約 75 MB 的 `.pt` 直接放在 git 歷史裡 |
-| 9 | 決定是否導入 `ruff format` | 目前只跑 `ruff check`；全面格式化會讓 diff 變很大，要另外開一個 commit 做 |
+研究工作在 GitHub 看板追蹤：<https://github.com/users/Laurence-R/projects/3>（RM-VAES Research）。每個 issue 有目標、做法、完成條件；看板欄位 Status（Backlog → Ready → In progress → Running → Review → Done）、Category、Priority、Run ID。實驗跑出的數字與結論仍寫回本文件。
+
+| Milestone | Issues |
+| --- | --- |
+| M1 實驗基礎建設 | #1 實驗管理工具（決策）、#2 輸出規範、#3 資料集清單、#4 前處理變體、#5 訓練腳本、#6 評估腳本、#7 CI 與合併（PR #19） |
+| M2 重現論文 | #8 主表、#9 多 seed、#10 ZeroDCE++、#11 CLAHE / Linear baseline |
+| M3 消融實驗 | #12 遮罩與高斯、#13 CLAHE 參數、#14 分割器 |
+| M4 後續研究 | #15 固定偵測器、#16 跨資料集、#17 自適應參數、#18 Jetson Orin |
+
+不在看板上的維護項目：
+
+| 項目 | 備註 |
+| --- | --- |
+| 移除沒用到的依賴 | `torchaudio` 沒被 import；`hydra-core` 視 #1 決定；`pynvml` 是間接依賴，benchmark 有用到，應該明確宣告 |
+| 大型權重改用 Git LFS 或 GitHub Release | 目前約 75 MB 的 `.pt` 直接放在 git 歷史裡 |
+| 決定是否導入 `ruff format` | 全面格式化會讓 diff 變很大，要另外開一個 commit 做 |
 
 ## 已知問題
 
@@ -60,3 +63,4 @@
 | 2026-11-17 | 精選案例只列「RM-VAES 找到的比原本多」的畫面，物件 10 個以內的優先 | 投影時框才看得清楚；頁面上標明這是精選，平均成績另外列出 |
 | 2026-11-17 | 簡報模式預設顯示三欄（含 SCI++） | 和 2025 年的 SOTA 方法比較是評審的重點；需要更大的圖時按 S |
 | 2026-11-24 | 移除展示頁，評估與對照方法併入 `rmvaes/` | 專案回到研究階段，需要的是可重現的實驗，不是展示；評估程式放核心套件，之後的實驗腳本才能共用 |
+| 2026-11-24 | 研究待辦改用 GitHub Projects 看板與 issue 追蹤，STATUS 只留數字、結論與決策 | 實驗多、會平行進行，需要看狀態（例如「Running」）與指派；數字與決策仍集中在 repo 內，方便 agent 讀取 |
