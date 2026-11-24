@@ -6,6 +6,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WEIGHTS_DIR = REPO_ROOT / "weights"
+RUNS_DIR = REPO_ROOT / "runs"
+"""Experiment run folders and the MLflow database (``runs/mlflow.db``). Git-ignored."""
 SEGMENTER_WEIGHTS = WEIGHTS_DIR / "yolo26n-sem-dark.pt"
 """Dark-region segmenter. Its FP16 engine sits beside it as ``.engine``."""
 
