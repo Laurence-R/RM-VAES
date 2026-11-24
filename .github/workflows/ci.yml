@@ -31,4 +31,5 @@ jobs:
           --no-install-package tensorrt-cu12
           --no-install-package tensorrt-cu12-libs
           --no-install-package tensorrt-cu12-bindings
-      - run: uv run pytest -m "not gpu" -q
+      # --no-sync: plain `uv run` would re-sync and install the TensorRT packages skipped above.
+      - run: uv run --no-sync pytest -m "not gpu" -q

@@ -34,7 +34,13 @@ def test_reinhard_matches_opencv_on_rgb_order(hdr_rgb, gamma):
         hdr_rgb.copy()
     )
     actual = reinhard_tm_gpu(_chw(hdr_rgb), gamma).numpy().transpose(1, 2, 0)
-    np.testing.assert_allclose(actual, expected, atol=1e-4)
+    assert np.isfinite(actual).all()
+    # On Linux, OpenCV's final min-max can leave the darkest pixel slightly below 0;
+    # pow(x, 1/gamma) then gives NaN there. We clamp to 0 first, so only accept
+    # OpenCV NaNs where our output is ~0 and compare everything else.
+    opencv_nan = np.isnan(expected)
+    assert np.all(actual[opencv_nan] < 1e-3)
+    np.testing.assert_allclose(actual[~opencv_nan], expected[~opencv_nan], atol=1e-4)
 
 
 def test_linear_keeps_constant_image_and_batch_shape():
