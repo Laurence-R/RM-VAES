@@ -8,7 +8,7 @@
 
 本儲存庫實作 RM-VAES。它是給夜間自動駕駛用的影像前處理系統：輸入 16-bit HDR，輸出適合既有物件偵測器的 8-bit LDR。優化目標是機器感知，神經網路只負責標出低光區域，像素本身由可解釋的傳統算法修改。內容對應 IMP2026（2026/12/12）投稿全文，全文見 [`docs/IMP2026中文全文 (去識別版).pdf`](<docs/IMP2026中文全文%20(去識別版).pdf>)。
 
-> 開發者與 AI agent：先讀 [`CLAUDE.md`](CLAUDE.md)（工作規則）、[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)（模組與資料流）、[`docs/STATUS.md`](docs/STATUS.md)（目前進度與待辦）。
+> 開發者與 AI agent：先讀 [`CLAUDE.md`](CLAUDE.md)（工作規則、程式結構），再看 [`docs/STATUS.md`](docs/STATUS.md)（下一步與已知問題）。
 
 關鍵詞：自動駕駛、即時、LDR、HDR、機器視覺感知
 
@@ -155,8 +155,9 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 │   ├── eval/                #   偵測評估
 │   │   ├── metrics.py       #     IoU、AP（101 點）、mAP50 / mAP50-95、P / R / F1
 │   │   └── detection.py     #     YOLO 推論、讀 YOLO 標註、COCO → LOD 類別對應
-│   └── baselines/           #   對照方法
-│       └── sci_pp.py        #     SCI++（TPAMI 2025），載入 third_party/SCI
+│   ├── baselines/           #   對照方法
+│   │   └── sci_pp.py        #     SCI++（TPAMI 2025），載入 third_party/SCI
+│   └── experiment/          #   實驗紀錄：每個 run 一個 runs/ 資料夾
 ├── scripts/                 # 命令列入口
 │   ├── run_pipeline.py      #   資料夾 → LDR
 │   ├── export_engine.py     #   編出 FP16 TensorRT engine
@@ -165,19 +166,20 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 ├── weights/                 # 所有 .pt 權重（engine 也放這裡，不進版控）
 ├── third_party/SCI/         # SCI++ 上游（git submodule）
 ├── tests/                   # pytest；GPU 測試會在缺少 CUDA 或 engine 時自動略過
-├── docs/                    # 架構說明、進度、架構圖、論文全文
+├── runs/                    # 實驗紀錄；每個 run 只有五個小檔進版控
+├── docs/                    # 進度與決策、架構圖、論文全文
 ├── CLAUDE.md                # 給開發者與 AI agent 的工作規則
 └── pyproject.toml
 ```
 
-資料夾 `input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。資料集不在 repo 裡，換電腦時自行放回這些資料夾；每個 run 的成績（`runs/<日期>-<名稱>/` 裡的 `run.json`、`config.json`、`metrics.json`、`git.json`、`environment.json`）會進版控，權重、預測結果與 MLflow 資料庫不會。
+資料夾 `input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。資料集不在 repo 裡，換電腦時自行放回這些資料夾；每個 run 的成績（`runs/<日期>-<名稱>/` 裡的 `run.json`、`config.json`、`metrics.json`、`git.json`、`environment.json`）會進版控，權重與預測結果不會。
 
 | 權重 | 用途 |
 | --- | --- |
 | `weights/yolo26n-sem-dark.pt` | 暗部分割，執行管線時必備 |
 | `weights/yolo26n-sem-dark.engine` | `scripts/export_engine.py` 產生，推論時實際載入 |
-| `weights/detectors/rgb-dark.pt` | LOD 的 Baseline 與 SCI++：暗光 LDR 上微調的偵測器 |
-| `weights/detectors/ours.pt` | LOD 的 Ours：RM-VAES 影像上微調的偵測器 |
+| `weights/detectors/rgb-dark.pt` | 論文 Baseline 的偵測器：暗光 LDR 上從頭訓練的 YOLO26n |
+| `weights/detectors/ours.pt` | 論文 RM-VAES (L-R) 的偵測器：L-R 輸出上從頭訓練的 YOLO26n |
 | `weights/yolo26l.pt` | ROD 用的 YOLO26l（COCO 預訓練），不是 LOD 微調權重。不進版控，ultralytics 會依名稱自動下載 |
 | `weights/yolo26n-sem.pt` | 微調分割模型時的預訓練起點，執行時不載入 |
 | `weights/yolo26n.pt` | YOLO26n 偵測權重，執行時不載入。不進版控，ultralytics 會依名稱自動下載 |
@@ -218,12 +220,12 @@ uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-c
 
 ### 資料集與評估模組
 
-- **LOD**：`lod_images/` 需要成對的 `ldr-dark/`、`raw-dark/`，以及計算 mAP 用的 `labels/`、`data.yaml`。`rmvaes.datasets.lod.pair_folders()` 依檔名開頭的編號配對。論文的三條流程：Baseline 是暗光 LDR 配 `rgb-dark.pt`；SCI++ 用同一張 LDR 增強後再配 `rgb-dark.pt`；Ours 是 HDR 經過 RM-VAES 再配 `ours.pt`。
+- **LOD**：`lod_images/` 需要成對的 `ldr-dark/`、`raw-dark/`，以及計算 mAP 用的 `labels/`、`data.yaml`。`rmvaes.datasets.lod.pair_folders()` 依檔名開頭的編號配對。
 - **ROD**：`rod_images/` 放無檔頭 RAW，單幀 2880×1856、RGGB、每像素 3 bytes，用 `rmvaes.datasets.rod.load_rod_frame()` 讀取。
 - **評估**：`rmvaes.eval.detection` 負責跑 YOLO 與讀 YOLO 標註；`rmvaes.eval.metrics.score_detector()` 算 mAP50、mAP50-95、P、R、F1。
 - **對照方法**：`rmvaes.baselines.sci_pp`（需要 `third_party/SCI` submodule）。
 
-實驗腳本與結果管理還在規劃中，見 [`docs/STATUS.md`](docs/STATUS.md)。
+重現比較實驗的腳本還在建立中，進度見 [`docs/STATUS.md`](docs/STATUS.md) 的「下一步」。
 
 ## 開發
 

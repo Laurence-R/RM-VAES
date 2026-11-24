@@ -1,9 +1,8 @@
-"""Run records: folder layout, provenance, metrics, failure handling, MLflow mirror."""
+"""Run records: folder layout, provenance, metrics, failure handling, what gets committed."""
 
 import hashlib
 import json
 import logging
-import os
 import re
 import subprocess
 from pathlib import Path
@@ -12,7 +11,6 @@ import pytest
 
 from rmvaes.experiment import start_run
 from rmvaes.experiment.environment import describe_files, file_sha256, git_diff, git_state
-from rmvaes.experiment.run import flatten
 from rmvaes.paths import REPO_ROOT
 
 
@@ -40,7 +38,6 @@ def runs_dir(tmp_path):
 
 
 def _start(repo, runs_dir, name="a", config=None, **kwargs):
-    kwargs.setdefault("use_mlflow", False)
     return start_run(
         name=name, experiment="exp", config={"x": {"y": 1}} if config is None else config,
         runs_dir=runs_dir, repo_root=repo, **kwargs,
@@ -149,10 +146,6 @@ def test_file_cannot_leave_run_folder(repo, runs_dir):
             run.file("../escape.txt")
 
 
-def test_flatten():
-    assert flatten({"a": {"b": 1, "c": [1, 2]}, "d": 2}) == {"a.b": 1, "a.c": [1, 2], "d": 2}
-
-
 def test_file_hash_and_description(tmp_path):
     target = tmp_path / "w.bin"
     target.write_bytes(b"abc")
@@ -171,39 +164,6 @@ def test_extra_files_are_hashed(repo, runs_dir, tmp_path):
     assert recorded["sha256"] == file_sha256(manifest)
 
 
-def test_mlflow_mirror(repo, runs_dir, monkeypatch):
-    mlflow = pytest.importorskip("mlflow")
-    monkeypatch.setenv("MLFLOW_DISABLE_AGENT_HINT", "1")
-    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
-    monkeypatch.delenv("MLFLOW_KEEP_RUN_ACTIVE", raising=False)
-    uri_before = mlflow.get_tracking_uri()
-
-    with _start(repo, runs_dir, use_mlflow=True, tags={"method": "lr"}) as ok:
-        assert os.environ["MLFLOW_TRACKING_URI"].endswith("/runs/mlflow.db")
-        assert os.environ["MLFLOW_KEEP_RUN_ACTIVE"] == "1"
-        # A training callback can only join this run if it is open here.
-        assert mlflow.active_run() is not None
-        ok.log_metrics("test", {"map50": 0.5}, {"car": {"map50": 0.7}})
-    with pytest.raises(RuntimeError), _start(repo, runs_dir, name="b", use_mlflow=True):
-        raise RuntimeError("boom")
-
-    assert "MLFLOW_TRACKING_URI" not in os.environ
-    assert "MLFLOW_KEEP_RUN_ACTIVE" not in os.environ
-    assert mlflow.get_tracking_uri() == uri_before
-    client = mlflow.MlflowClient(tracking_uri=f"sqlite:///{(runs_dir / 'mlflow.db').resolve().as_posix()}")
-    experiment = client.get_experiment_by_name("exp")
-    runs = {r.info.run_name: r for r in client.search_runs([experiment.experiment_id])}
-    good = runs[ok.name]
-    assert good.info.status == "FINISHED"
-    assert good.data.params["x.y"] == "1"
-    assert good.data.metrics["test/overall/map50"] == 0.5
-    assert good.data.metrics["test/class/car/map50"] == 0.7
-    assert good.data.tags["method"] == "lr"
-    assert good.data.tags["git.commit"] == _git(repo, "rev-parse", "HEAD")
-    assert good.data.tags["git.dirty"] == "False"
-    assert runs[next(n for n in runs if n.endswith("-b"))].info.status == "FAILED"
-
-
 def _ignored_by_repo(relative: str) -> bool:
     """Ask the real repository's .gitignore whether a path would be left out of commits."""
     result = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q", relative], capture_output=True)
@@ -220,4 +180,3 @@ def test_gitignore_tracks_only_the_small_record_files(repo, runs_dir):
     # Anything a training or evaluation script adds next to the record stays local.
     assert _ignored_by_repo(f"runs/{run.name}/best.pt")
     assert _ignored_by_repo(f"runs/{run.name}/predictions/a.txt")
-    assert _ignored_by_repo("runs/mlflow.db")

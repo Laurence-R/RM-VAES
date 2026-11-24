@@ -14,9 +14,7 @@
 - [ ] `uv run ruff check .`
 - [ ] `uv run pytest`（有 GPU 的話也要跑 `-m gpu`）
 - [ ] 動到 `rmvaes/`：`scripts/regression.py compare` 顯示 `ALL IDENTICAL`，或在下面說明預期的差異
-- [ ] 已更新 `docs/STATUS.md`（完成項目、新待辦、決策）
-- [ ] 使用者看得到的改動已寫進 `CHANGELOG.md` 的 `[Unreleased]`
-- [ ] 有新的實驗數字的話，記在 `docs/STATUS.md`，不覆蓋 README 的論文表格
+- [ ] 有新的決策、實驗數字或已知問題的話，記在 `docs/STATUS.md`（不覆蓋 README 的論文表格）
 
 ## 數值或延遲的影響
 
