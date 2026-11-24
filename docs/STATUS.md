@@ -17,7 +17,7 @@
 
 | 步驟 | Issue | 內容 |
 | --- | --- | --- |
-| 1 | #23 | 封存 `llie-arena`：權重、`args.yaml`、`results.csv`、configs 打包，附一頁說明。之後不再修改 |
+| ~~1~~ | ~~#23~~ | ~~封存 `llie-arena`~~ 完成：私人 repo <https://github.com/Laurence-R/llie-arena>（commit `27baf86`），權重的 SHA-256 在該 repo 的 `MANIFEST.sha256` |
 | 2 | #3 | 定一個 LOD 切分：從 `llie-arena` 收集完整的 2230 張 RGB、RAW 與標註，沿用 RGB 組（Baseline）的切分，寫成檔名清單 + sha256。先確認 Roboflow 匯出的影像是否被縮放或改過 |
 | 3 | #5 | 一支腳本：方法名稱 → 產生影像 → 訓練 YOLO26n → 在 test 上評估，結果寫進 `runs/` |
 | 4 | #8 | 只跑 Baseline 與 L-R（seed 0），看論文的主要差距在公平切分下還在不在 |
@@ -32,9 +32,9 @@
 1. **論文表格各方法的資料切分不一致。** `llie-arena` 的每個資料集變體是分別上傳 Roboflow、各自隨機切分的。依檔名開頭的影像編號比對：Baseline、CLAHE、ZeroDCE++、SCI++ 的 train / valid / test 完全相同；Linear、L-L、L-R、R-L、R-R 各自有自己的切分，test 集和 Baseline 只重疊 17–25 / 223 張，彼此之間 16–30 張（約 10%，等於隨機的期望值），valid 約 20%、train 約 70%。所以 RAW 系的列和 Baseline 是在幾乎不同的測試影像上評估的，「L-R 相對 Baseline +7.5 mAP50」無法分辨方法與切分的影響。現有權重也不能拿到共同的 test 集上重評，因為各自的 train 集含有其他方法的 test 影像。要公平比較只能在統一切分上重訓（下一步 2–5）。
 2. **論文測試集的數字沒有存檔。** 測試集表格是 `yolo val split=test` 的螢幕輸出，Hydra 的 `main.log` 都是空的。驗證集表格和各次訓練 `results.csv` 的 best epoch 一致（已核對 Baseline、L-R、SCI++、Linear）。
 3. **前處理變體怎麼產生的沒有紀錄。** ZeroDCE++、SCI++ 與四個 RM-VAES 變體的影像，在 `llie-arena` 裡找不到產生的程式與版本；只有一支 `clahe.py`（clip 4.0、tile 8×8），而且已從磁碟刪除、只剩 git 暫存區。重跑時以本 repo 的實作為準。
-4. **`llie-arena` 沒有任何 commit**，所有檔案只在 git 暫存區，也只存在這台電腦上（下一步 1）。
+4. **`llie-arena` 的影像資料集沒有備份。** 封存 repo 只有腳本、設定、權重與訓練紀錄，不含各資料集變體的影像與標註；原始檔仍只在這台電腦的 `E:\llie-arena\lod\`。下一步 2 會從裡面取完整的 RGB、RAW 與標註。
 
-## 舊實驗對照表（`E:\llie-arena`）
+## 舊實驗對照表（封存在 `Laurence-R/llie-arena`，原資料夾 `E:\llie-arena`）
 
 | 方法 | 權重 | train run | 資料集 |
 | --- | --- | --- | --- |
