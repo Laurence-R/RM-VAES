@@ -1,0 +1,29 @@
+name: 任務 / 實驗
+description: 新功能、實驗、重構或研究待辦（對應 docs/STATUS.md 的待辦）
+labels: [task]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 類型
+      options: [功能, 實驗, 重構, 研究, 文件, 部署]
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目標
+      description: 要達成什麼，為什麼
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: 完成條件
+      description: 怎樣算完成。例如「LOD 測試集 mAP50 不下降，延遲 P50 低於 15 ms」
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: 背景、相關檔案

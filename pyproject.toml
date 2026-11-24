@@ -1,6 +1,6 @@
 [project]
-name = "hdr-ldr-hybrid"
-version = "0.1.0"
+name = "RM-VAES"
+version = "0.2.0"
 description = "Real-Time Machine-Preferred Visual Assistance and Enhancement System for HDR-LDR Hybrid Architectures"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -12,7 +12,22 @@ dependencies = [
     "torchaudio>=2.6.0",
     "torchvision>=0.21.0",
     "tqdm>=4.70.1",
+    "tensorrt-cu12>=10.0.0,<11",
+    "einops>=0.8.2",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.0",
+    "ruff>=0.14.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["rmvaes"]
 
 [[tool.uv.index]]
 name = "pytorch-cu126"
@@ -23,3 +38,21 @@ explicit = true
 torch = { index = "pytorch-cu126" }
 torchaudio = { index = "pytorch-cu126" }
 torchvision = { index = "pytorch-cu126" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = ["ignore::FutureWarning"]
+markers = ["gpu: needs CUDA, the TensorRT engine, and local data (deselect with -m 'not gpu')"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+extend-exclude = ["third_party"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+ignore = ["B905"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["rmvaes"]

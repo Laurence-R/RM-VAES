@@ -5,14 +5,23 @@ build/
 dist/
 wheels/
 *.egg-info
+.pytest_cache/
+.ruff_cache/
+.regression/
 
 # Virtual environments
 .venv
 
-# images
+# Datasets (never committed; see README「資料」)
 input-images/
-input-images-2/
-output-images-drago/
-output-images-reinhard/
-output-images-mantiuk/
+input-videos/
+lod_images/
+rod_images/
+
+# Pipeline outputs
 output-images-ours/
+output-images-ours-rl/
+
+# TensorRT exports are specific to the GPU that built them
+*.engine
+*.onnx

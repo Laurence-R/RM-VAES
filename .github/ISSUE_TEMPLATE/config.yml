@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 專案狀態與待辦
+    url: https://github.com/Laurence-R/RM-VAES/blob/main/docs/STATUS.md
+    about: 開 issue 前先看看是否已經在待辦裡

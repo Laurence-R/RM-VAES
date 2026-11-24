@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uvx ruff check .
+
+  test:
+    # CPU only. GPU tests (tests/test_gpu_pipeline.py) skip themselves without CUDA.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install (TensorRT is only loaded at inference time, so skip it here)
+        run: >
+          uv sync --frozen
+          --no-install-package tensorrt-cu12
+          --no-install-package tensorrt-cu12-libs
+          --no-install-package tensorrt-cu12-bindings
+      # --no-sync: plain `uv run` would re-sync and install the TensorRT packages skipped above.
+      - run: uv run --no-sync pytest -m "not gpu" -q
