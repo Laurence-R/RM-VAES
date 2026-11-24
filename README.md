@@ -170,7 +170,7 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 └── pyproject.toml
 ```
 
-資料夾 `input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。
+資料夾 `input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。資料集不在 repo 裡，換電腦時自行放回這些資料夾；每個 run 的成績（`runs/<日期>-<名稱>/` 裡的 `run.json`、`config.json`、`metrics.json`、`git.json`、`environment.json`）會進版控，權重、預測結果與 MLflow 資料庫不會。
 
 | 權重 | 用途 |
 | --- | --- |
@@ -178,9 +178,9 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 | `weights/yolo26n-sem-dark.engine` | `scripts/export_engine.py` 產生，推論時實際載入 |
 | `weights/detectors/rgb-dark.pt` | LOD 的 Baseline 與 SCI++：暗光 LDR 上微調的偵測器 |
 | `weights/detectors/ours.pt` | LOD 的 Ours：RM-VAES 影像上微調的偵測器 |
-| `weights/yolo26l.pt` | ROD 用的 YOLO26l（COCO 預訓練），不是 LOD 微調權重 |
+| `weights/yolo26l.pt` | ROD 用的 YOLO26l（COCO 預訓練），不是 LOD 微調權重。不進版控，ultralytics 會依名稱自動下載 |
 | `weights/yolo26n-sem.pt` | 微調分割模型時的預訓練起點，執行時不載入 |
-| `weights/yolo26n.pt` | YOLO26n 偵測權重，執行時不載入 |
+| `weights/yolo26n.pt` | YOLO26n 偵測權重，執行時不載入。不進版控，ultralytics 會依名稱自動下載 |
 | `third_party/SCI/TPAMI/weights/weights_1_3500.pt` | SCI++ 官方權重，隨 submodule 取得 |
 
 ## 環境與執行

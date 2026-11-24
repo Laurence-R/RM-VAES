@@ -44,7 +44,7 @@ uv run python scripts/benchmark.py --limit 100
 1. **管線輸出必須逐位元不變。** 修改 `rmvaes/` 之前先執行 `uv run python scripts/regression.py record`，改完再執行 `compare`，結果必須是 `ALL IDENTICAL`。只有刻意修改演算法時才接受差異；這時要重新 record，並在 `docs/STATUS.md` 的決策紀錄寫下原因與新的數字。
 2. **雙 stream 的結果要和單 stream 參考相同。** `tests/test_gpu_pipeline.py` 會檢查。動到 `pipeline.py` 的 stream、執行緒或記憶體池時，在有 GPU 的機器上執行 `uv run pytest -m gpu`。
 3. **論文數字不能隨便改。** README 的表格是投稿結果。重跑實驗得到新數字時，另外記在 `docs/STATUS.md`，不要覆蓋 README 原表。
-4. **不要 commit 資料或產物**：`input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、`*.engine`、`.regression/`。engine 綁定編譯它的 GPU。
+4. **不要 commit 資料或產物**：`input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、`*.engine`、`.regression/`、`runs/mlflow.db`、run 資料夾裡的權重與預測結果。engine 綁定編譯它的 GPU。`runs/<日期>-<名稱>/` 的五個小檔（`run.json`、`config.json`、`metrics.json`、`git.json`、`environment.json`）要 commit，成績才會跟著 repo 走。
 5. **語言**：給使用者看的訊息（print、例外訊息）用繁體中文；docstring 與註解用英文，Google 風格（`Args:` / `Returns:` / `Raises:`），和現有程式一致。
 6. **評估指標是純函式。** `rmvaes/eval/metrics.py` 不碰 GPU、不讀檔，改動要有 `tests/test_metrics.py` 的測試。
 7. 用 Python 寫 JSON 或設定檔。PowerShell 5.1 的 `Set-Content -Encoding utf8` 會加 BOM，`json.loads` 讀不了。
