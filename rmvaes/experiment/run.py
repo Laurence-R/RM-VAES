@@ -1,8 +1,7 @@
-"""One experiment run: a folder of records, mirrored into MLflow.
+"""One experiment run: a folder of records under ``runs/``.
 
-The run folder is the source of truth. MLflow is a view for comparing runs and
-can be rebuilt from the folders, so every file is written before anything is
-sent to MLflow. See ``docs/ARCHITECTURE.md`` for the folder layout.
+The folder is the whole record; there is no separate tracking database. See
+``CLAUDE.md`` for the folder layout and which files are committed.
 """
 
 from __future__ import annotations
@@ -35,9 +34,6 @@ STATUS_RUNNING = "running"
 STATUS_FINISHED = "finished"
 STATUS_FAILED = "failed"
 
-_ENV_URI = "MLFLOW_TRACKING_URI"
-_ENV_KEEP = "MLFLOW_KEEP_RUN_ACTIVE"
-
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._=-]*$")
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
@@ -52,26 +48,6 @@ def _write_json(path: Path, document: Any) -> None:
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, path)
-
-
-def flatten(document: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
-    """Flatten nested mappings into dotted keys.
-
-    Args:
-        document: Nested configuration.
-        prefix: Key prefix for the recursion.
-
-    Returns:
-        flat: ``{"a.b": value}``. Lists and other values are kept as they are.
-    """
-    flat: dict[str, Any] = {}
-    for key, value in document.items():
-        name = f"{prefix}{key}"
-        if isinstance(value, Mapping):
-            flat.update(flatten(value, f"{name}."))
-        else:
-            flat[name] = value
-    return flat
 
 
 def _check_scores(scores: Mapping[str, Any], where: str) -> dict[str, float | None]:
@@ -103,16 +79,14 @@ class Run:
         name: Folder name, ``<YYYY-MM-DD>-<name>``.
     """
 
-    def __init__(self, path: Path, mlflow_module: Any | None) -> None:
+    def __init__(self, path: Path) -> None:
         """Bind the handle to an existing run folder.
 
         Args:
             path: Run folder created by :func:`start_run`.
-            mlflow_module: Imported ``mlflow`` with an active run, or ``None``.
         """
         self.path = path
         self.name = path.name
-        self._mlflow = mlflow_module
         self._metrics: dict[str, Any] = {}
 
     def file(self, filename: str) -> Path:
@@ -160,24 +134,6 @@ class Run:
         }
         self._metrics[split] = record
         _write_json(self.path / METRICS_FILE, self._metrics)
-        if self._mlflow is not None:
-            self._mirror_metrics(split, record)
-
-    def _mirror_metrics(self, split: str, record: Mapping[str, Any]) -> None:
-        """Send one split to MLflow. ``None`` values are skipped there.
-
-        Args:
-            split: Split label.
-            record: Checked ``overall`` and ``per_class`` scores.
-        """
-        assert self._mlflow is not None
-        for key, value in record["overall"].items():
-            if value is not None:
-                self._mlflow.log_metric(f"{split}/overall/{key}", value)
-        for class_name, scores in record["per_class"].items():
-            for key, value in scores.items():
-                if value is not None:
-                    self._mlflow.log_metric(f"{split}/class/{class_name}/{key}", value)
 
 
 def _attach_log(path: Path) -> tuple[logging.Handler, int]:
@@ -214,73 +170,6 @@ def _detach_log(handler: logging.Handler, previous_level: int) -> None:
     root.setLevel(previous_level)
 
 
-def _start_mlflow(
-    runs_dir: Path,
-    experiment: str,
-    run_name: str,
-    params: Mapping[str, Any],
-    tags: Mapping[str, str],
-) -> tuple[Any, dict[str, str | None]]:
-    """Open an MLflow run on the local SQLite database.
-
-    The tracking URI is always set explicitly, never left to MLflow's default,
-    which changes between versions. The environment variable is set as well so
-    the ultralytics MLflow callback logs into the same database and joins this
-    run. That callback calls ``mlflow.end_run()`` when training ends unless
-    ``MLFLOW_KEEP_RUN_ACTIVE`` is set; without it, metrics logged after training
-    would silently open a second run.
-
-    Args:
-        runs_dir: Folder holding ``mlflow.db``.
-        experiment: MLflow experiment name.
-        run_name: Run folder name.
-        params: Flattened configuration.
-        tags: Tags to attach.
-
-    Returns:
-        mlflow: The imported module, with the run active.
-        previous: Tracking URI and environment values to restore on exit.
-    """
-    import mlflow
-
-    uri = f"sqlite:///{(runs_dir / 'mlflow.db').resolve().as_posix()}"
-    previous = {
-        "uri": mlflow.get_tracking_uri(),
-        _ENV_URI: os.environ.get(_ENV_URI),
-        _ENV_KEEP: os.environ.get(_ENV_KEEP),
-    }
-    os.environ[_ENV_URI] = uri
-    os.environ[_ENV_KEEP] = "1"
-    mlflow.set_tracking_uri(uri)
-    try:
-        mlflow.set_experiment(experiment)
-        mlflow.start_run(run_name=run_name)
-        mlflow.log_params({key: str(value) for key, value in params.items()})
-        mlflow.set_tags(dict(tags))
-    except BaseException:
-        _stop_mlflow(mlflow, previous, failed=True)
-        raise
-    return mlflow, previous
-
-
-def _stop_mlflow(mlflow: Any, previous: Mapping[str, str | None], failed: bool) -> None:
-    """Close the MLflow run and restore the process-wide settings.
-
-    Args:
-        mlflow: Imported module.
-        previous: Values returned by :func:`_start_mlflow`.
-        failed: Whether the run raised.
-    """
-    if mlflow.active_run() is not None:
-        mlflow.end_run("FAILED" if failed else "FINISHED")
-    mlflow.set_tracking_uri(previous["uri"])
-    for name in (_ENV_URI, _ENV_KEEP):
-        if previous[name] is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = previous[name]
-
-
 @contextmanager
 def start_run(
     name: str,
@@ -291,7 +180,6 @@ def start_run(
     files: Mapping[str, Path] | None = None,
     runs_dir: Path = RUNS_DIR,
     repo_root: Path = REPO_ROOT,
-    use_mlflow: bool = True,
 ) -> Iterator[Run]:
     """Create ``runs/<YYYY-MM-DD>-<name>/`` and record everything needed to repeat the run.
 
@@ -306,16 +194,14 @@ def start_run(
     Args:
         name: Short run name, for example ``lr-seed0``. Letters, digits, ``.``, ``_``,
             ``=`` and ``-`` only.
-        experiment: Group in MLflow, for example ``main-table`` or ``ablation-mask``.
-        config: Resolved, JSON-serializable configuration. With Hydra pass
-            ``OmegaConf.to_container(cfg, resolve=True)``.
-        tags: Extra labels, stored in ``run.json`` and as MLflow tags.
+        experiment: Group label stored in ``run.json``, for example ``main-table``.
+        config: JSON-serializable configuration.
+        tags: Extra labels stored in ``run.json``.
         files: Label to path of files whose SHA-256 is recorded, such as detector
             weights or a dataset manifest. The segmenter weights, the TensorRT
             engine, and ``uv.lock`` are always recorded.
-        runs_dir: Parent folder of run folders and ``mlflow.db``.
+        runs_dir: Parent folder of run folders.
         repo_root: Repository whose commit and diff are recorded.
-        use_mlflow: Mirror params and metrics into MLflow. Turn off in tests.
 
     Yields:
         run: Handle for logging metrics and resolving output paths.
@@ -366,17 +252,12 @@ def start_run(
 
     handler, previous_level = _attach_log(path)
     logger = logging.getLogger("rmvaes.experiment")
-    mlflow_module: Any | None = None
-    previous: Mapping[str, str | None] = {}
     failed = False
     try:
         logger.info(
             "run 開始：%s（commit %s%s）", path.name, git["commit"][:10], "，有未提交的修改" if git["dirty"] else ""
         )
-        if use_mlflow:
-            mlflow_tags = {**tag_map, "git.commit": git["commit"], "git.dirty": str(git["dirty"]), "run_dir": path.name}
-            mlflow_module, previous = _start_mlflow(runs_dir, experiment, path.name, flatten(config), mlflow_tags)
-        yield Run(path, mlflow_module)
+        yield Run(path)
     except BaseException as exc:
         failed = True
         run_info["error"] = f"{type(exc).__name__}: {exc}"
@@ -393,5 +274,3 @@ def start_run(
             logger.info("run 完成，耗時 %.1f 秒", run_info["duration_s"])
         _write_json(path / RUN_FILE, run_info)
         _detach_log(handler, previous_level)
-        if mlflow_module is not None:
-            _stop_mlflow(mlflow_module, previous, failed)

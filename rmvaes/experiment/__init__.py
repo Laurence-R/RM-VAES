@@ -1,4 +1,4 @@
-"""Experiment records: one folder per run, mirrored into MLflow.
+"""Experiment records: one folder per run under ``runs/``.
 
 Typical use::
 

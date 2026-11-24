@@ -24,8 +24,6 @@ PACKAGES = (
     "numpy",
     "opencv-python",
     "tensorrt-cu12",
-    "mlflow",
-    "hydra-core",
     "pyyaml",
 )
 """Distributions whose versions are recorded. Missing ones are stored as ``None``."""
