@@ -13,6 +13,7 @@ import pytest
 from rmvaes.experiment import start_run
 from rmvaes.experiment.environment import describe_files, file_sha256, git_diff, git_state
 from rmvaes.experiment.run import flatten
+from rmvaes.paths import REPO_ROOT
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -201,3 +202,22 @@ def test_mlflow_mirror(repo, runs_dir, monkeypatch):
     assert good.data.tags["git.commit"] == _git(repo, "rev-parse", "HEAD")
     assert good.data.tags["git.dirty"] == "False"
     assert runs[next(n for n in runs if n.endswith("-b"))].info.status == "FAILED"
+
+
+def _ignored_by_repo(relative: str) -> bool:
+    """Ask the real repository's .gitignore whether a path would be left out of commits."""
+    result = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q", relative], capture_output=True)
+    return result.returncode == 0
+
+
+def test_gitignore_tracks_only_the_small_record_files(repo, runs_dir):
+    with _start(repo, runs_dir) as run:
+        run.log_metrics("test", {"map50": 0.5})
+    written = {f.name for f in run.path.iterdir()}
+    assert written >= {"run.json", "config.json", "metrics.json", "git.json", "environment.json", "git.diff", "run.log"}
+    tracked = {name for name in written if not _ignored_by_repo(f"runs/{run.name}/{name}")}
+    assert tracked == {"run.json", "config.json", "metrics.json", "git.json", "environment.json"}
+    # Anything a training or evaluation script adds next to the record stays local.
+    assert _ignored_by_repo(f"runs/{run.name}/best.pt")
+    assert _ignored_by_repo(f"runs/{run.name}/predictions/a.txt")
+    assert _ignored_by_repo("runs/mlflow.db")

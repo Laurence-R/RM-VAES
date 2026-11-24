@@ -22,11 +22,25 @@ rod_images/
 output-images-ours/
 output-images-ours-rl/
 
-# Experiment runs and MLflow database (runs/mlflow.db); Hydra's default output dirs as a safety net
-runs/
+# Experiment runs: only the small record files of each run are tracked (results travel with
+# the repo). Checkpoints, predictions, run.log and the MLflow database (runs/mlflow.db) stay local.
+runs/*
+!runs/*/
+runs/*/*
+!runs/*/run.json
+!runs/*/config.json
+!runs/*/metrics.json
+!runs/*/git.json
+!runs/*/environment.json
+
+# Hydra's default output dirs, as a safety net
 outputs/
 multirun/
 
 # TensorRT exports are specific to the GPU that built them
 *.engine
 *.onnx
+
+# Pretrained detectors that ultralytics downloads by name (yolo26l.pt, yolo26n.pt)
+weights/yolo26l.pt
+weights/yolo26n.pt

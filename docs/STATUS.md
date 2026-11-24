@@ -3,7 +3,7 @@
 > 每完成一個任務就更新這份文件，讓下一位接手的人（或 agent）不用翻 git log 就能知道現況。
 > 格式：日期用 YYYY-MM-DD；待辦依優先度排列；決策只增加、不刪除。
 
-**最後更新**：2026-11-24　｜　**版本**：0.2.0　｜　**工作分支**：`research/run-record`（疊在 `research/experiment-tooling`、PR #20 之上；再下一層是 PR #19）
+**最後更新**：2026-11-24　｜　**版本**：0.2.0　｜　**工作分支**：`research/track-results`（疊在 `research/run-record`、PR #21 之上，再往下是 PR #20、#19）
 
 ## 目前狀態
 
@@ -11,7 +11,7 @@
 - 專案回到研究階段，展示頁（`showcase/`）已移除。研究會用到的部分搬進核心套件：`rmvaes/eval/`（mAP、P/R/F1、YOLO 標註讀取）、`rmvaes/baselines/sci_pp.py`（SCI++）、`rmvaes/datasets/lod.py`（LOD 配對）。
 - **目前沒有可以直接跑的實驗腳本**：原本的 LOD / ROD 評估流程寫在展示頁的 export 裡，已一起刪除（需要時可從 `b5ecd37` 撈 `showcase/lod/export.py` 參考）。見 issue #6、#8。
 - 實驗工具已定案（issue #1）：Hydra 管設定、MLflow（本機 SQLite）加 run 資料夾管紀錄、檔名清單加 sha256 管資料版本。使用約定見決策紀錄 2026-11-24。run 資料夾與 MLflow 的接線在 `rmvaes/experiment/`（issue #2，格式見 `docs/ARCHITECTURE.md`）；還沒有實驗腳本使用它，從 #5、#6 開始接。
-- 測試：48 個 pytest，其中 CPU 46 個、GPU 2 個；另有 `scripts/regression.py` 做逐位元回歸檢查。
+- 測試：49 個 pytest，其中 CPU 47 個、GPU 2 個；另有 `scripts/regression.py` 做逐位元回歸檢查。
 - CI：`.github/workflows/ci.yml` 已寫好，**還沒在 GitHub 上跑過**，第一次 push 後要確認。
 
 ## 待辦
@@ -69,4 +69,5 @@
 | 2026-11-24 | 研究待辦改用 GitHub Projects 看板與 issue 追蹤，STATUS 只留數字、結論與決策 | 實驗多、會平行進行，需要看狀態（例如「Running」）與指派；數字與決策仍集中在 repo 內，方便 agent 讀取 |
 | 2026-11-24 | 實驗管理工具組合（issue #1）：**Hydra** 管設定、**MLflow（本機 SQLite）+ run 資料夾** 管紀錄、**檔名清單 + sha256** 管資料版本，不用 DVC、不用 W&B | Hydra：`-m` 一行指令掃消融參數，已在依賴中。MLflow：比較多組 run 的介面，ultralytics 8.4.173 內建整合，有裝就自動記訓練曲線；選 SQLite 是因為檔案儲存已是維護模式。W&B 不用：資料與結果會上傳到他們的伺服器，投稿前不適合。DVC 不用：單機沒有 remote，只是多一份快取（77 個套件）。只有這台機器、不需備份到別處；之後出現第二台機器或備份需求再導入 DVC，清單可直接轉過去 |
 | 2026-11-24 | 實驗工具的使用約定 | (1) Hydra 一律 `hydra.job.chdir=false`，路徑只走 `rmvaes/paths.py`。(2) MLflow 的 tracking URI 一律明確設成 `sqlite:///runs/mlflow.db`，不靠預設值（預設會隨版本改變）。(3) 事實的來源是 run 資料夾（config、git commit、環境、指標 JSON，格式見 issue #2）；MLflow 只記 params、metrics 與 run 資料夾路徑，是比較用的檢視，資料庫壞了或刪掉都能從 run 資料夾重建。(4) 衍生資料（前處理變體）不存檔，只在各自的 manifest 記來源清單 hash、pipeline 的 git commit 與設定，要用就重新產生 |
+| 2026-11-24 | main 只放程式、文件與研究成績，不放資料集：資料夾 `input-*`、`lod_images/`、`rod_images/` 一律 ignore；`runs/` 只追蹤每個 run 的五個小檔（`run.json`、`config.json`、`metrics.json`、`git.json`、`environment.json`），其餘（含 `git.diff`、`run.log`、`mlflow.db`）留在本機；`weights/yolo26l.pt`、`weights/yolo26n.pt` 改為 ignore（ultralytics 會依名稱下載），自己訓練的 `ours.pt`、`rgb-dark.pt`、`yolo26n-sem*.pt` 留在 git | 資料集太大，之後在另一台電腦自行取得；成績要隨 repo 走，另一台機器 clone 就看得到。歷史紀錄裡從來沒有影像資料，只有權重（掃過所有 ref）。已進過歷史的 `yolo26l.pt`（53 MB）不重寫歷史；LFS 與瘦身仍視需要再決定。`git.diff` 不追蹤，因為髒工作區的 run 可能很大，這類 run 本來就不該拿來當正式成績 |
 | 2026-11-24 | run 紀錄：不覆蓋、指標一個 split 只能寫一次、`name` 與 `experiment` 沒有預設值；MLflow 寫入失敗會直接丟例外，但檔案已先寫好 | 結果不可變，才能信任表格上的數字；紀錄不齊全的 run 不該靜默通過。MLflow 只是檢視，失敗時 run 資料夾不會遺失 |

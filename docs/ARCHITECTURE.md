@@ -79,7 +79,7 @@ with start_run(name="lr-seed0", experiment="main-table",
     run.log_metrics("test", overall={"map50": 0.632}, per_class={"car": {"map50": 0.81}})
 ```
 
-每次 run 寫到 `runs/<YYYY-MM-DD>-<name>/`（`runs/` 不進版控）：
+每次 run 寫到 `runs/<YYYY-MM-DD>-<name>/`。其中 `run.json`、`config.json`、`metrics.json`、`git.json`、`environment.json` 進版控，讓成績跟著 repo 走、換電腦也看得到；`git.diff`、`run.log`、權重、預測結果，以及 `runs/mlflow.db` 只留在本機（規則在 `.gitignore`，`tests/test_experiment.py` 會檢查）：
 
 | 檔案 | 內容 | 何時寫 |
 | --- | --- | --- |
@@ -96,6 +96,7 @@ with start_run(name="lr-seed0", experiment="main-table",
 - **不覆蓋結果。** 資料夾已存在、或同一個 split 的指標寫第二次，都會直接丟例外。要重跑就換名字（例如加 seed）。
 - **名稱與 experiment 沒有預設值。** 名稱只能用英數字與 `. _ = -`。
 - **先寫檔、再同步 MLflow。** MLflow 在 run 開始時就開啟（所以 ultralytics 的訓練曲線會進同一筆），tracking URI 一律明確設成 `sqlite:///runs/mlflow.db`，並同步設定 `MLFLOW_TRACKING_URI` 與 `MLFLOW_KEEP_RUN_ACTIVE=1`，離開時還原。ultralytics 的 callback 會沿用已開啟的 run，但訓練結束時會呼叫 `mlflow.end_run()`，除非設了後者；沒設的話，訓練後才寫的指標會悄悄開出第二筆 run。ultralytics 也會用自己的訓練參數呼叫 `log_params`，若和設定的鍵同名但值不同，MLflow 會拒絕，接訓練腳本（#5）時要留意。params 是攤平後的設定（`clahe.clip`），指標名稱是 `<split>/overall/<name>` 與 `<split>/class/<類別>/<name>`，tags 有 `git.commit`、`git.dirty`、`run_dir`。
+- **新增的檔案預設不進版控。** 訓練或評估腳本放進 run 資料夾的其他東西（權重、預測圖、曲線圖）都會被擋下；真的要追蹤某個小檔，到 `.gitignore` 加一行例外。
 - **`status` 停在 `running`，但程序已不在了**，代表被中斷（當機或手動結束）；例外會寫成 `failed`。
 - **`dirty` 為真時，只靠 commit 重現不了。** 未追蹤檔案的內容不在 `git.diff` 裡，要先 commit 再跑正式實驗。
 - 看比較表：`uv run mlflow ui --backend-store-uri sqlite:///runs/mlflow.db`（http://127.0.0.1:5000）。
