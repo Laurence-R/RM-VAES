@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- CI：測試步驟不再重新同步環境（避免安裝 TensorRT 把磁碟用完）；Reinhard 對 OpenCV 的測試容許 OpenCV 在 Linux 上於最暗像素產生的 NaN。
+
 ### Removed
 
 - 展示頁 `showcase/`（LOD、ROD 兩頁、FastAPI server、React 前端、匯出流程）。專案回到研究階段。

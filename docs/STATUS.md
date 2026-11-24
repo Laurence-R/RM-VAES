@@ -12,7 +12,7 @@
 - **目前沒有可以直接跑的實驗腳本**：原本的 LOD / ROD 評估流程寫在展示頁的 export 裡，已一起刪除（需要時可從 `b5ecd37` 撈 `showcase/lod/export.py` 參考）。見 issue #6、#8。
 - 實驗工具已定案（issue #1）：Hydra 管設定、MLflow（本機 SQLite）加 run 資料夾管紀錄、檔名清單加 sha256 管資料版本。使用約定見決策紀錄 2026-11-24。run 資料夾與 MLflow 的接線在 `rmvaes/experiment/`（issue #2，格式見 `docs/ARCHITECTURE.md`）；還沒有實驗腳本使用它，從 #5、#6 開始接。
 - 測試：49 個 pytest，其中 CPU 47 個、GPU 2 個；另有 `scripts/regression.py` 做逐位元回歸檢查。
-- CI：`.github/workflows/ci.yml` 已寫好，**還沒在 GitHub 上跑過**，第一次 push 後要確認。
+- CI：GitHub Actions 跑 lint 與 CPU 測試（`uv run --no-sync pytest -m "not gpu"`，不裝 TensorRT）。GPU 測試只能在本機跑。
 
 ## 待辦
 
@@ -20,7 +20,7 @@
 
 | Milestone | Issues |
 | --- | --- |
-| M1 實驗基礎建設 | ~~#1 實驗管理工具（決策）~~ 完成、~~#2 輸出規範~~ 完成、#3 資料集清單、#4 前處理變體、#5 訓練腳本、#6 評估腳本、#7 CI 與合併（PR #19） |
+| M1 實驗基礎建設 | ~~#1 實驗管理工具（決策）~~ 完成、~~#2 輸出規範~~ 完成、#3 資料集清單、#4 前處理變體、#5 訓練腳本、#6 評估腳本、~~#7 CI 與合併~~ 完成 |
 | M2 重現論文 | #8 主表、#9 多 seed、#10 ZeroDCE++、#11 CLAHE / Linear baseline |
 | M3 消融實驗 | #12 遮罩與高斯、#13 CLAHE 參數、#14 分割器 |
 | M4 後續研究 | #15 固定偵測器、#16 跨資料集、#17 自適應參數、#18 Jetson Orin |
@@ -50,6 +50,7 @@
 | 2026-11-24 | ROD 頁首拿掉「每幀前處理時間（中位數）」卡片，頂部數字卡 4→3，`.stats` 改 auto-fit。全解析度的 60 ms 放在頁首容易被誤讀成和 LOD 同基準；解析度與各階段耗時仍保留在頁首副標與「速度」區 |
 | 2026-11-24 | 移除 `showcase/`（FastAPI、React 前端、匯出與頁面 JSON）。`metrics`、`detection`（含 YOLO 標註讀取）、`sci_pp`、`pairing` 搬到 `rmvaes/eval/`、`rmvaes/baselines/`、`rmvaes/datasets/lod.py`；移除 `fastapi`、`uvicorn`、`httpx` 依賴與 CI 的前端 job。regression `ALL IDENTICAL`，GPU 測試通過 |
 | 2026-11-24 | 決定實驗管理工具（issue #1）：Hydra、MLflow（SQLite）、sha256 清單。新增 `mlflow>=3.7` 依賴（3.18.0），保留 `hydra-core`；`.gitignore` 加入 `runs/`、`outputs/`、`multirun/`。在暫存資料夾驗證過：Hydra `-m` 一行指令掃 3×2 組參數，6 筆 run 都寫進 SQLite，工作目錄不變 |
+| 2026-11-24 | CI 修好（issue #7）：測試步驟改用 `uv run --no-sync`（原本會重新同步並編譯 TensorRT，runner 磁碟不足）；`test_reinhard_matches_opencv_on_rgb_order[2.2]` 在 Linux 上失敗的原因是 OpenCV 自己在最暗的像素算出 NaN（最後一次 min-max 留下略小於 0 的值再取 pow），我們的實作先 clamp 到 0，所以測試改成只容許 OpenCV 在我們輸出約為 0 的位置出現 NaN，其餘照舊比對 |
 | 2026-11-24 | 實驗輸出規範（issue #2）：`rmvaes/experiment/` 的 `start_run()`，每次 run 寫 config、git、環境、指標、log 到 `runs/<日期>-<名稱>/`，並同步到 MLflow。19 個測試；regression `ALL IDENTICAL`，GPU 測試通過 |
 
 ## 決策紀錄
