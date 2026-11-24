@@ -19,6 +19,7 @@
 
 ### Added
 
+- 實驗管理工具定案（issue #1）：Hydra（設定）、MLflow（紀錄，本機 SQLite）、檔名清單加 sha256（資料版本）。新增依賴 `mlflow>=3.7`；`.gitignore` 加入 `runs/`、`outputs/`、`multirun/`。使用約定見 `docs/STATUS.md` 決策紀錄。
 - `tests/test_detection.py`：YOLO 標註讀取與類別對應。
 
 ## [0.2.0] - 2026-11-17
