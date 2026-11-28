@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
@@ -101,3 +102,24 @@ def pair_folders(
     if not pairs and not problems:
         problems.append(f"資料夾裡沒有可配對的影像：{ldr_dir}")
     return pairs, problems
+
+
+def read_voc_boxes(path: Path) -> list[tuple[str, list[float]]]:
+    """Read one Pascal VOC annotation of the LOD release.
+
+    The RAW-dark and RGB-dark annotation sets of the release hold identical
+    boxes. No object in the release is marked ``difficult``; the flag is not used.
+
+    Args:
+        path: ``.xml`` annotation.
+
+    Returns:
+        boxes: ``(class, [xmin, ymin, xmax, ymax])`` in pixels of the 1200 x 800 image.
+    """
+    root = ET.parse(path).getroot()
+    boxes: list[tuple[str, list[float]]] = []
+    for item in root.findall("object"):
+        box = item.find("bndbox")
+        values = [float(box.findtext(key)) for key in ("xmin", "ymin", "xmax", "ymax")]
+        boxes.append((str(item.findtext("name")), values))
+    return boxes
