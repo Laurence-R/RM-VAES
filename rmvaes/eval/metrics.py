@@ -343,15 +343,6 @@ def percentile(values: list[float], fraction: float) -> float:
 # like COCO "crowd" boxes for every scored class: a prediction that matches no
 # real box but covers an ignore region (intersection over the prediction's own
 # area >= the IoU threshold) is neither a true nor a false positive.
-#
-# Extension beyond pycocotools: one pixel-mask region (the visible ego vehicle).
-# A prediction with at least MASK_COVERAGE of its box on the mask is ignored at
-# every IoU threshold. The crowd rule does not fit here: a box drawn around the
-# curved car body is only about 50-80% body, so it would still count as a false
-# positive at the higher thresholds.
-
-MASK_COVERAGE = 0.5
-"""Share of a predicted box on the ego mask above which the prediction is ignored."""
 
 IOU_THRESHOLDS = np.linspace(0.5, 0.95, int(np.round((0.95 - 0.5) / 0.05)) + 1, endpoint=True)
 """Same floats as pycocotools ``Params.iouThrs``."""
@@ -419,43 +410,6 @@ def coverage_matrix(boxes: np.ndarray, regions: np.ndarray) -> np.ndarray:
     return np.divide(inter, area, out=np.zeros_like(inter), where=area > 0)
 
 
-def summed_area(mask: np.ndarray) -> np.ndarray:
-    """Summed-area table of a pixel mask, for :func:`mask_coverage`.
-
-    Args:
-        mask: Boolean array of shape ``(H, W)``; pixel ``(r, c)`` covers ``[c, c+1) x [r, r+1)``.
-
-    Returns:
-        table: int64 array of shape ``(H + 1, W + 1)``; ``table[r, c]`` counts mask
-        pixels above row ``r`` and left of column ``c``.
-    """
-    table = np.zeros((mask.shape[0] + 1, mask.shape[1] + 1), dtype=np.int64)
-    table[1:, 1:] = np.cumsum(np.cumsum(mask, axis=0, dtype=np.int64), axis=1)
-    return table
-
-
-def mask_coverage(boxes: np.ndarray, table: np.ndarray) -> np.ndarray:
-    """Share of each box that lies inside a pixel mask.
-
-    Box edges are rounded to the pixel grid, so for integer boxes this equals
-    :func:`coverage_matrix` against the same region drawn as pixels.
-
-    Args:
-        boxes: ``xyxy`` boxes, shape ``(N, 4)``.
-        table: Output of :func:`summed_area`.
-
-    Returns:
-        coverage: Array of shape ``(N,)`` in ``[0, 1]``; 0 for boxes that are empty after rounding.
-    """
-    height, width = table.shape[0] - 1, table.shape[1] - 1
-    edges = np.rint(boxes).astype(np.int64)
-    x1, x2 = np.clip(edges[:, 0], 0, width), np.clip(edges[:, 2], 0, width)
-    y1, y2 = np.clip(edges[:, 1], 0, height), np.clip(edges[:, 3], 0, height)
-    inside = (table[y2, x2] - table[y1, x2] - table[y2, x1] + table[y1, x1]).astype(np.float64)
-    area = (np.clip(edges[:, 2] - edges[:, 0], 0, None) * np.clip(edges[:, 3] - edges[:, 1], 0, None)).astype(np.float64)
-    return np.divide(inside, area, out=np.zeros_like(inside), where=area > 0)
-
-
 def match_image(
     gt_boxes: np.ndarray,
     gt_labels: np.ndarray,
@@ -464,7 +418,6 @@ def match_image(
     pred_labels: np.ndarray,
     pred_scores: np.ndarray,
     thresholds: np.ndarray = IOU_THRESHOLDS,
-    ignore_area: np.ndarray | None = None,
 ) -> np.ndarray:
     """Label every prediction of one image as true positive, false positive, or ignored.
 
@@ -480,9 +433,6 @@ def match_image(
         pred_labels: Integer class of each prediction, shape ``(P,)``.
         pred_scores: Confidence of each prediction, shape ``(P,)``.
         thresholds: IoU thresholds, shape ``(T,)``.
-        ignore_area: Optional pixel-mask ignore region as a :func:`summed_area`
-            table. An unmatched prediction with at least :data:`MASK_COVERAGE`
-            of its box on the mask is ignored at every threshold.
 
     Returns:
         outcome: int8 array of shape ``(P, T)`` holding ``TRUE_POSITIVE``,
@@ -496,8 +446,6 @@ def match_image(
         covered = coverage_matrix(pred_boxes, ignore_boxes).max(axis=1)
     else:
         covered = np.zeros(count)
-    if ignore_area is not None:
-        covered = np.where(mask_coverage(pred_boxes, ignore_area) >= MASK_COVERAGE, np.inf, covered)
     for label in np.unique(pred_labels):
         rows = np.flatnonzero(pred_labels == label)
         rows = rows[np.argsort(-pred_scores[rows], kind="mergesort")]
@@ -556,8 +504,7 @@ def build_match_table(images: Sequence[Mapping[str, Any]], classes: Sequence[str
 
     Args:
         images: One mapping per image with ``gt`` (list of ``(class, xyxy)``),
-            ``ignore`` (list of ``xyxy``), and ``pred`` (list of ``(class, score, xyxy)``),
-            and optionally ``ignore_area`` (a :func:`summed_area` table, or ``None``).
+            ``ignore`` (list of ``xyxy``), and ``pred`` (list of ``(class, score, xyxy)``).
             Predictions of classes outside ``classes`` are dropped.
         classes: Scored class names.
 
@@ -582,9 +529,7 @@ def build_match_table(images: Sequence[Mapping[str, Any]], classes: Sequence[str
         scores = np.array([k[1] for k in kept], dtype=np.float64)
         boxes = np.array([k[2] for k in kept], dtype=np.float64).reshape(-1, 4)
         ignore = np.array(item["ignore"], dtype=np.float64).reshape(-1, 4)
-        outcome = match_image(
-            gt_boxes, gt_labels, ignore, boxes, labels, scores, ignore_area=item.get("ignore_area")
-        )
+        outcome = match_image(gt_boxes, gt_labels, ignore, boxes, labels, scores)
         # pycocotools concatenates each image's predictions sorted by score.
         local = np.argsort(-scores, kind="mergesort")
         parts.append((np.full(len(kept), number, dtype=np.int64), labels[local], scores[local], outcome[local]))
