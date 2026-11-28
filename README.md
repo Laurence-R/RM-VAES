@@ -151,7 +151,11 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 │   ├── benchmark.py         #   CUDA Event 計時與延遲圖
 │   ├── datasets/            #   資料集讀取
 │   │   ├── rod.py           #     ROD 無檔頭 24-bit RAW 解碼
-│   │   └── lod.py           #     LOD ldr-dark / raw-dark 依編號配對
+│   │   ├── lod.py           #     LOD ldr-dark / raw-dark 依編號配對
+│   │   ├── layout.py        #     原始資料集的資料夾結構
+│   │   ├── scenes.py        #     比較畫面用的縮圖
+│   │   ├── splits.py        #     切分規則（連續編號區塊、guard）
+│   │   └── manifest.py      #     清單讀寫與 SHA-256 驗證
 │   ├── eval/                #   偵測評估
 │   │   ├── metrics.py       #     IoU、AP（101 點）、mAP50 / mAP50-95、P / R / F1
 │   │   └── detection.py     #     YOLO 推論、讀 YOLO 標註、COCO → LOD 類別對應
@@ -162,7 +166,10 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 │   ├── run_pipeline.py      #   資料夾 → LDR
 │   ├── export_engine.py     #   編出 FP16 TensorRT engine
 │   ├── benchmark.py         #   重測延遲並繪圖
-│   └── regression.py        #   逐位元回歸檢查
+│   ├── regression.py        #   逐位元回歸檢查
+│   ├── index_datasets.py    #   讀一次資料集：SHA-256 與縮圖
+│   └── make_splits.py       #   產生或驗證資料清單
+├── data/splits/             # 定案的資料清單（檔名 + SHA-256）；影像不進版控
 ├── weights/                 # 所有 .pt 權重（engine 也放這裡，不進版控）
 ├── third_party/SCI/         # SCI++ 上游（git submodule）
 ├── tests/                   # pytest；GPU 測試會在缺少 CUDA 或 engine 時自動略過
@@ -224,6 +231,12 @@ uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-c
 - **ROD**：`rod_images/` 放無檔頭 RAW，單幀 2880×1856、RGGB、每像素 3 bytes，用 `rmvaes.datasets.rod.load_rod_frame()` 讀取。
 - **評估**：`rmvaes.eval.detection` 負責跑 YOLO 與讀 YOLO 標註；`rmvaes.eval.metrics.score_detector()` 算 mAP50、mAP50-95、P、R、F1。
 - **對照方法**：`rmvaes.baselines.sci_pp`（需要 `third_party/SCI` submodule）。
+
+實驗用哪些影像寫在 `data/splits/`。下載資料集後（`<資料根目錄>/ROD/`、`<資料根目錄>/LOD/`，結構見 `rmvaes/datasets/layout.py`），用下面的指令確認手上的檔案和清單相同：
+
+```bash
+uv run python scripts/make_splits.py verify --data-root <資料根目錄> --dataset rod   # 或 lod
+```
 
 重現比較實驗的腳本還在建立中，進度見 [`docs/STATUS.md`](docs/STATUS.md) 的「下一步」。
 

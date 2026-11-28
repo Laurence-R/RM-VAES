@@ -6,6 +6,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WEIGHTS_DIR = REPO_ROOT / "weights"
+SPLITS_DIR = REPO_ROOT / "data" / "splits"
+"""Committed dataset lists (file names and SHA-256). The images are not in the repository."""
 RUNS_DIR = REPO_ROOT / "runs"
 """Experiment run folders. Only each run's small record files are committed."""
 SEGMENTER_WEIGHTS = WEIGHTS_DIR / "yolo26n-sem-dark.pt"

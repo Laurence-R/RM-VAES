@@ -29,11 +29,12 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/pipeline.py` | `process_batch(hdr, model)` 是唯一入口；輸入 `(N, 3, H, W)` float32 RGB `[0, 1]`，`.fused` 是輸出 |
 | `rmvaes/config.py`、`paths.py` | 超參數只放 `config.py`；路徑只透過 `paths.py`（`REPO_ROOT`、`resolve_repo_path`） |
 | `rmvaes/tonemap.py`、`enhance.py`、`segmenter.py`、`io.py` | 管線的各個算子 |
-| `rmvaes/datasets/` | `lod.py`（依檔名開頭編號配對 RGB 與 RAW）、`rod.py` |
+| `rmvaes/datasets/` | `lod.py`（依檔名開頭編號配對 RGB 與 RAW）、`rod.py`；`layout.py`（原始資料集的資料夾結構）、`splits.py`（切分規則，純函式）、`manifest.py`（清單讀寫與驗證）、`scenes.py`（縮圖） |
+| `data/splits/` | 定案的資料清單（檔名 + SHA-256），影像不在 repo |
 | `rmvaes/eval/` | `metrics.py`（純函式的 mAP、P/R/F1）、`detection.py`（跑 YOLO、讀 YOLO 標註） |
 | `rmvaes/baselines/` | 對照方法，目前有 `sci_pp.py` |
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
-| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py` |
+| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py` |
 
 管線實作上要知道的事：
 
@@ -76,6 +77,7 @@ uv run pytest -m "not gpu"                   # 只跑 CPU 測試，和 CI 一樣
 uv run ruff check .                          # lint（CI 會跑）
 uv run python scripts/export_engine.py       # 換 GPU 或換 TensorRT 版本後必跑
 uv run python scripts/run_pipeline.py        # input-images/ → output-images-ours-rl/
+uv run python scripts/make_splits.py verify --data-root E:/datasets --dataset rod   # 手上的資料和清單相同嗎
 ```
 
 ## 必須遵守
@@ -86,7 +88,8 @@ uv run python scripts/run_pipeline.py        # input-images/ → output-images-o
 4. **不要 commit 資料或產物**：`input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、`*.engine`、`.regression/`、run 資料夾裡的權重與預測結果。run 資料夾的五個小檔（`run.json`、`config.json`、`metrics.json`、`git.json`、`environment.json`）要 commit。
 5. **語言**：給使用者看的訊息（print、例外訊息）用繁體中文；docstring 與註解用英文，Google 風格（`Args:` / `Returns:` / `Raises:`）。
 6. **評估指標是純函式。** `rmvaes/eval/metrics.py` 不碰 GPU、不讀檔，改動要有 `tests/test_metrics.py` 的測試。
-7. 用 Python 寫 JSON 或設定檔。PowerShell 5.1 的 `Set-Content -Encoding utf8` 會加 BOM，`json.loads` 讀不了。
+7. **`data/splits/` 的清單已定案，不要重新產生覆蓋。** 實驗只讀清單。真的要改切分，要在 `docs/STATUS.md` 寫下原因，之前的成績全部作廢重跑。資料集的根目錄各機器不同，一律用參數傳入。
+8. 用 Python 寫 JSON 或設定檔。PowerShell 5.1 的 `Set-Content -Encoding utf8` 會加 BOM，`json.loads` 讀不了。
 
 ## 工作流程
 
