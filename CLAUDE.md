@@ -40,6 +40,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 
 - CUDA 上分兩條 stream：mask 分支（Linear TM → TensorRT 分割 → 雙線性還原 → argmax → 高斯模糊）在 worker 執行緒、用私有 `MemPool`；CLAHE 分支在主執行緒。Kornia 的 CLAHE 會卡住執行緒，共用 pool 會讓兩條 stream 互相等待。CPU 走 `_process_batch_sequential`，它是數值參考實作。
 - 分割 engine 由 `scripts/export_engine.py` 產生（dynamic、FP16），**輸出 logits**，先還原再 argmax，才和 `YOLO.predict()` 一致。engine 綁定編譯它的 GPU。
+- **管線對輸入曝光敏感。** CLAHE（256 格直方圖）與遮罩分支（先 min-max）的結果取決於輸入在 `[0, 1]` 裡怎麼分布；輸入太暗時 CLAHE 輸出會變成常數。24-bit 資料（ROD）要先做白點正規化，見 `docs/STATUS.md` 已知問題 5。
 - `linear_tm_gpu`、`reinhard_tm_gpu` 對齊 OpenCV，差別只在 Reinhard 的亮度權重用正確的 RGB 順序；`tests/test_tonemap.py` 鎖住等價性。
 
 ## 實驗紀錄（`rmvaes/experiment/`）
