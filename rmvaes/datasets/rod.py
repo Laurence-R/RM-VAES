@@ -5,10 +5,17 @@ bytes are one little-endian sample on an RGGB Bayer mosaic. The full scale
 follows the frame. The mosaic is demosaiced to RGB, then the channels are
 gained so their means match. RM-VAES keeps that RGB order. Ultralytics YOLO
 receives the same image only after the existing RGB-to-BGR conversion.
+
+Experiments use :func:`read_mosaic`, :func:`white_levels`, and
+:func:`linear_rgb`, which take an explicit white level. :func:`load_rod_frame`
+and :func:`infer_full_scale` pick 8, 16, or 24-bit full scale per frame; that
+choice can leave a dark frame too dim for CLAHE, so they are kept only for the
+regression check and older scripts.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import cv2
@@ -66,9 +73,24 @@ def _read_pixels(path: Path) -> np.ndarray:
     Raises:
         ValueError: The file is not the expected size.
     """
-    data = path.read_bytes()
+    return decode_mosaic(path.read_bytes(), path.name)
+
+
+def decode_mosaic(data: bytes, name: str = "frame") -> np.ndarray:
+    """Decode the bytes of one headerless frame.
+
+    Args:
+        data: File content; must be exactly ``RAW_BYTES`` long.
+        name: File name used in the error message.
+
+    Returns:
+        pixels: Array of shape ``(1856, 2880)``, dtype ``uint32``.
+
+    Raises:
+        ValueError: The data is not the expected size.
+    """
     if len(data) != RAW_BYTES:
-        raise ValueError(f"尺寸不符：{path.name}（{len(data)} bytes）")
+        raise ValueError(f"尺寸不符：{name}（{len(data)} bytes）")
     raw = np.frombuffer(data, dtype=np.uint8)
     pixels = (
         raw[0::3].astype(np.uint32)
@@ -78,7 +100,7 @@ def _read_pixels(path: Path) -> np.ndarray:
     return pixels.reshape(RAW_HEIGHT, RAW_WIDTH)
 
 
-def _demosaic_rggb(pixels: np.ndarray, scale: int) -> np.ndarray:
+def _demosaic_rggb(pixels: np.ndarray, scale: float) -> np.ndarray:
     """Turn one RGGB mosaic into white-balanced RGB in ``[0, 1]``.
 
     YOLO in this project is trained on three-channel pictures, so a copied
@@ -100,6 +122,91 @@ def _demosaic_rggb(pixels: np.ndarray, scale: int) -> np.ndarray:
     green = float(means[1])
     gains = green / np.maximum(means, 1e-6)
     return np.clip(rgb * gains.reshape(1, 1, 3), 0.0, 1.0)
+
+
+def read_mosaic(path: Path) -> np.ndarray:
+    """Read one ROD frame as its raw Bayer mosaic.
+
+    Args:
+        path: ``.raw`` file of exactly ``RAW_BYTES`` bytes.
+
+    Returns:
+        mosaic: ``uint32`` array of shape ``(1856, 2880)``, RGGB.
+
+    Raises:
+        ValueError: The file is not the expected size.
+    """
+    return _read_pixels(path)
+
+
+def white_levels(mosaic: np.ndarray, percentiles: list[float]) -> list[float]:
+    """Pick the mosaic value that becomes full white, once per percentile.
+
+    This is the white-point (automatic exposure) step used in the experiments:
+    values above the level are clipped. ``100`` means the frame maximum.
+
+    Args:
+        mosaic: Bayer mosaic from :func:`read_mosaic`.
+        percentiles: Percentiles in ``[0, 100]``.
+
+    Returns:
+        levels: One level per percentile, at least 1.
+    """
+    values = np.percentile(mosaic, percentiles)
+    return [max(float(value), 1.0) for value in np.atleast_1d(values)]
+
+
+def linear_rgb(mosaic: np.ndarray, white: float) -> np.ndarray:
+    """Normalize, demosaic, and white-balance one mosaic; no tone curve.
+
+    Steps 2 to 4 of the simplified ISP (see :mod:`rmvaes.baselines.isp`): divide
+    by ``white`` and clip to ``[0, 1]``, quantize to 16 bits, bilinear RGGB
+    demosaic (OpenCV), then gray-world gains. The result is the HDR input of the
+    RM-VAES methods and the input of the Baseline's gamma curve.
+
+    Args:
+        mosaic: Bayer mosaic from :func:`read_mosaic`.
+        white: Level from :func:`white_levels`.
+
+    Returns:
+        rgb: Float32 array of shape ``(1856, 2880, 3)`` in ``[0, 1]``, RGB order.
+    """
+    return _demosaic_rggb(mosaic, white)
+
+
+def read_boxes(path: Path) -> list[tuple[str, list[float]]]:
+    """Read one ROD annotation file.
+
+    Train annotations are LabelMe JSON with two-point rectangles; Valid
+    annotations are text lines ``class x1 y1 x2 y2``. Both are in pixels of the
+    2880 x 1856 frame.
+
+    Args:
+        path: ``.json`` or ``.txt`` annotation.
+
+    Returns:
+        boxes: ``(class, [x1, y1, x2, y2])`` with ``x1 <= x2`` and ``y1 <= y2``.
+
+    Raises:
+        ValueError: A line or shape cannot be read.
+    """
+    boxes: list[tuple[str, list[float]]] = []
+    if path.suffix == ".json":
+        for shape in json.loads(path.read_text(encoding="utf-8"))["shapes"]:
+            if shape.get("shape_type") != "rectangle" or len(shape["points"]) != 2:
+                raise ValueError(f"{path.name}：不支援的標註形狀 {shape.get('shape_type')}")
+            (ax, ay), (bx, by) = shape["points"]
+            boxes.append((str(shape["label"]), [min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)]))
+        return boxes
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        parts = line.split()
+        if not parts:
+            continue
+        if len(parts) != 5:
+            raise ValueError(f"{path.name} 第 {number} 行格式不符：{line!r}")
+        ax, ay, bx, by = (float(v) for v in parts[1:])
+        boxes.append((parts[0], [min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)]))
+    return boxes
 
 
 def load_rod_frame(path: Path) -> tuple[torch.Tensor, int]:

@@ -6,11 +6,19 @@ These are pure functions, independent of the GPU, and are covered by
 mAP uses 101-point interpolation. Precision, recall, and F1 are class means
 at IoU 0.5, taken at the confidence that maximizes mean F1. Score detections
 from a low confidence (e.g. 0.001) so the precision-recall curve is complete.
+
+``score_detector`` is the original pure-Python scorer. ``build_match_table`` and
+``score_table`` are the vectorized version used by experiments: they add ignore
+regions and follow pycocotools, and ``bootstrap_map`` resamples them.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
+
+import numpy as np
 
 
 def box_iou(first: list[float], second: list[float]) -> float:
@@ -325,3 +333,423 @@ def percentile(values: list[float], fraction: float) -> float:
     upper = min(lower + 1, len(ordered) - 1)
     weight = position - lower
     return ordered[lower] * (1.0 - weight) + ordered[upper] * weight
+
+
+# --- Vectorized evaluation with ignore regions -------------------------------
+#
+# The functions below follow the COCO evaluation rules (pycocotools) so they can
+# be checked against it: greedy matching by score within each image and class,
+# 101-point interpolated AP, IoU thresholds 0.50:0.05:0.95. Ignore regions act
+# like COCO "crowd" boxes for every scored class: a prediction that matches no
+# real box but covers an ignore region (intersection over the prediction's own
+# area >= the IoU threshold) is neither a true nor a false positive.
+
+IOU_THRESHOLDS = np.linspace(0.5, 0.95, int(np.round((0.95 - 0.5) / 0.05)) + 1, endpoint=True)
+"""Same floats as pycocotools ``Params.iouThrs``."""
+
+RECALL_LEVELS = np.linspace(0.0, 1.0, int(np.round((1.0 - 0.0) / 0.01)) + 1, endpoint=True)
+"""Same floats as pycocotools ``Params.recThrs``."""
+
+TRUE_POSITIVE, FALSE_POSITIVE, IGNORED = 1, 0, -1
+
+
+def _intersections(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """Pairwise intersection areas of two ``xyxy`` box arrays.
+
+    Args:
+        first: Array of shape ``(N, 4)``.
+        second: Array of shape ``(M, 4)``.
+
+    Returns:
+        areas: Array of shape ``(N, M)``.
+    """
+    width = np.minimum(first[:, None, 2], second[None, :, 2]) - np.maximum(first[:, None, 0], second[None, :, 0])
+    height = np.minimum(first[:, None, 3], second[None, :, 3]) - np.maximum(first[:, None, 1], second[None, :, 1])
+    return np.clip(width, 0.0, None) * np.clip(height, 0.0, None)
+
+
+def _areas(boxes: np.ndarray) -> np.ndarray:
+    """Areas of ``xyxy`` boxes.
+
+    Args:
+        boxes: Array of shape ``(N, 4)``.
+
+    Returns:
+        areas: Array of shape ``(N,)``.
+    """
+    return np.clip(boxes[:, 2] - boxes[:, 0], 0.0, None) * np.clip(boxes[:, 3] - boxes[:, 1], 0.0, None)
+
+
+def iou_matrix(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """Pairwise intersection over union.
+
+    Args:
+        first: ``xyxy`` boxes, shape ``(N, 4)``.
+        second: ``xyxy`` boxes, shape ``(M, 4)``.
+
+    Returns:
+        iou: Array of shape ``(N, M)`` in ``[0, 1]``; 0 where the union is empty.
+    """
+    inter = _intersections(first, second)
+    union = _areas(first)[:, None] + _areas(second)[None, :] - inter
+    return np.divide(inter, union, out=np.zeros_like(inter), where=union > 0)
+
+
+def coverage_matrix(boxes: np.ndarray, regions: np.ndarray) -> np.ndarray:
+    """Share of each box that lies inside each region (intersection over the box's area).
+
+    Args:
+        boxes: ``xyxy`` boxes, shape ``(N, 4)``.
+        regions: ``xyxy`` regions, shape ``(M, 4)``.
+
+    Returns:
+        coverage: Array of shape ``(N, M)`` in ``[0, 1]``; 0 for empty boxes.
+    """
+    inter = _intersections(boxes, regions)
+    area = _areas(boxes)[:, None]
+    return np.divide(inter, area, out=np.zeros_like(inter), where=area > 0)
+
+
+def match_image(
+    gt_boxes: np.ndarray,
+    gt_labels: np.ndarray,
+    ignore_boxes: np.ndarray,
+    pred_boxes: np.ndarray,
+    pred_labels: np.ndarray,
+    pred_scores: np.ndarray,
+    thresholds: np.ndarray = IOU_THRESHOLDS,
+) -> np.ndarray:
+    """Label every prediction of one image as true positive, false positive, or ignored.
+
+    Within each class, predictions are taken highest score first (ties keep
+    their input order) and each takes the unmatched real box with the highest
+    IoU, if that IoU reaches the threshold.
+
+    Args:
+        gt_boxes: Real boxes, ``xyxy`` pixels, shape ``(G, 4)``.
+        gt_labels: Integer class of each real box, shape ``(G,)``.
+        ignore_boxes: Ignore regions, ``xyxy`` pixels, shape ``(R, 4)``. They apply to every class.
+        pred_boxes: Predicted boxes, ``xyxy`` pixels, shape ``(P, 4)``.
+        pred_labels: Integer class of each prediction, shape ``(P,)``.
+        pred_scores: Confidence of each prediction, shape ``(P,)``.
+        thresholds: IoU thresholds, shape ``(T,)``.
+
+    Returns:
+        outcome: int8 array of shape ``(P, T)`` holding ``TRUE_POSITIVE``,
+        ``FALSE_POSITIVE``, or ``IGNORED``, in the input prediction order.
+    """
+    count = len(pred_boxes)
+    outcome = np.full((count, len(thresholds)), FALSE_POSITIVE, dtype=np.int8)
+    if count == 0:
+        return outcome
+    if len(ignore_boxes):
+        covered = coverage_matrix(pred_boxes, ignore_boxes).max(axis=1)
+    else:
+        covered = np.zeros(count)
+    for label in np.unique(pred_labels):
+        rows = np.flatnonzero(pred_labels == label)
+        rows = rows[np.argsort(-pred_scores[rows], kind="mergesort")]
+        columns = np.flatnonzero(gt_labels == label)
+        ious = iou_matrix(pred_boxes[rows], gt_boxes[columns]) if len(columns) else np.zeros((len(rows), 0))
+        best = ious.max(axis=1) if len(columns) else np.zeros(len(rows))
+        for index, threshold in enumerate(thresholds):
+            taken = np.zeros(len(columns), dtype=bool)
+            hit = np.zeros(len(rows), dtype=bool)
+            for row in np.flatnonzero(best >= threshold):
+                candidates = np.where(taken, -1.0, ious[row])
+                column = int(np.argmax(candidates))
+                if candidates[column] >= threshold:
+                    taken[column] = True
+                    hit[row] = True
+            labels = np.where(covered[rows] >= threshold, IGNORED, FALSE_POSITIVE)
+            outcome[rows, index] = np.where(hit, TRUE_POSITIVE, labels)
+    return outcome
+
+
+@dataclass(frozen=True)
+class MatchTable:
+    """Matched predictions of a whole image set, ready to be scored many times.
+
+    Attributes:
+        classes: Scored class names; labels index into this tuple.
+        image: Image index of each prediction.
+        label: Class index of each prediction.
+        score: Confidence of each prediction.
+        outcome: ``(P, T)`` outcomes from :func:`match_image`.
+        gt_counts: ``(images, classes)`` number of real boxes.
+        order: Per class, prediction indices in the order pycocotools accumulates them.
+        ap_length: Per class, how many leading entries of ``order`` can change AP.
+            Everything after the last true positive (at any IoU threshold) only adds
+            false positives at a recall already reached, which never raises the
+            interpolated precision. Resampling weights do not change this.
+        hits: Per class, ``(T, ap_length)`` true-positive flags in ``order``, one
+            contiguous row per IoU threshold, so repeated scoring reads memory linearly.
+        misses: Per class, the matching false-positive flags.
+    """
+
+    classes: tuple[str, ...]
+    image: np.ndarray
+    label: np.ndarray
+    score: np.ndarray
+    outcome: np.ndarray
+    gt_counts: np.ndarray
+    order: tuple[np.ndarray, ...]
+    ap_length: tuple[int, ...]
+    hits: tuple[np.ndarray, ...]
+    misses: tuple[np.ndarray, ...]
+
+
+def build_match_table(images: Sequence[Mapping[str, Any]], classes: Sequence[str]) -> MatchTable:
+    """Match every image once.
+
+    Args:
+        images: One mapping per image with ``gt`` (list of ``(class, xyxy)``),
+            ``ignore`` (list of ``xyxy``), and ``pred`` (list of ``(class, score, xyxy)``).
+            Predictions of classes outside ``classes`` are dropped.
+        classes: Scored class names.
+
+    Returns:
+        table: See :class:`MatchTable`.
+
+    Raises:
+        ValueError: A real box has a class outside ``classes``.
+    """
+    index = {name: i for i, name in enumerate(classes)}
+    parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    gt_counts = np.zeros((len(images), len(classes)), dtype=np.int64)
+    for number, item in enumerate(images):
+        unknown = {name for name, _ in item["gt"] if name not in index}
+        if unknown:
+            raise ValueError(f"第 {number} 張影像有未計分的類別：{sorted(unknown)}")
+        gt_labels = np.array([index[name] for name, _ in item["gt"]], dtype=np.int64)
+        gt_boxes = np.array([box for _, box in item["gt"]], dtype=np.float64).reshape(-1, 4)
+        np.add.at(gt_counts[number], gt_labels, 1)
+        kept = [(index[name], float(score), box) for name, score, box in item["pred"] if name in index]
+        labels = np.array([k[0] for k in kept], dtype=np.int64)
+        scores = np.array([k[1] for k in kept], dtype=np.float64)
+        boxes = np.array([k[2] for k in kept], dtype=np.float64).reshape(-1, 4)
+        ignore = np.array(item["ignore"], dtype=np.float64).reshape(-1, 4)
+        outcome = match_image(gt_boxes, gt_labels, ignore, boxes, labels, scores)
+        # pycocotools concatenates each image's predictions sorted by score.
+        local = np.argsort(-scores, kind="mergesort")
+        parts.append((np.full(len(kept), number, dtype=np.int64), labels[local], scores[local], outcome[local]))
+    if parts:
+        image = np.concatenate([p[0] for p in parts])
+        label = np.concatenate([p[1] for p in parts])
+        score = np.concatenate([p[2] for p in parts])
+        outcome = np.concatenate([p[3] for p in parts])
+    else:
+        image = np.zeros(0, dtype=np.int64)
+        label = np.zeros(0, dtype=np.int64)
+        score = np.zeros(0)
+        outcome = np.zeros((0, len(IOU_THRESHOLDS)), dtype=np.int8)
+    order, ap_length, hits, misses = [], [], [], []
+    for class_index in range(len(classes)):
+        rows = np.flatnonzero(label == class_index)
+        rows = rows[np.argsort(-score[rows], kind="mergesort")]
+        found = np.flatnonzero((outcome[rows] == TRUE_POSITIVE).any(axis=1))
+        length = int(found[-1]) + 1 if len(found) else 0
+        useful = outcome[rows[:length]].T
+        order.append(rows)
+        ap_length.append(length)
+        hits.append(np.ascontiguousarray(useful == TRUE_POSITIVE))
+        misses.append(np.ascontiguousarray(useful == FALSE_POSITIVE))
+    return MatchTable(
+        tuple(classes), image, label, score, outcome, gt_counts,
+        tuple(order), tuple(ap_length), tuple(hits), tuple(misses),
+    )
+
+
+def _interpolated_ap(true_pos: np.ndarray, false_pos: np.ndarray, positives: float) -> float:
+    """101-point AP at one IoU threshold, as pycocotools computes it.
+
+    Args:
+        true_pos: Cumulative true positives, shape ``(P,)``.
+        false_pos: Cumulative false positives, shape ``(P,)``.
+        positives: Number (or weighted number) of real boxes.
+
+    Returns:
+        ap: Average precision in ``[0, 1]``.
+    """
+    if len(true_pos) == 0:
+        return 0.0
+    recall = true_pos / positives
+    precision = true_pos / (true_pos + false_pos + np.spacing(1))
+    precision = np.maximum.accumulate(precision[::-1])[::-1]
+    positions = np.searchsorted(recall, RECALL_LEVELS, side="left")
+    return float(precision[positions[positions < len(recall)]].sum() / len(RECALL_LEVELS))
+
+
+def _cumulative_at(cumulative: np.ndarray, counts: np.ndarray) -> np.ndarray:
+    """Read a cumulative sum after ``counts`` items, with 0 for zero items.
+
+    Args:
+        cumulative: Cumulative sums, shape ``(P,)``.
+        counts: Number of leading items, shape ``(K,)``.
+
+    Returns:
+        values: Array of shape ``(K,)``.
+    """
+    if len(cumulative) == 0:
+        return np.zeros(len(counts))
+    return np.where(counts > 0, cumulative[np.maximum(counts - 1, 0)], 0.0)
+
+
+def score_table(
+    table: MatchTable,
+    image_weights: np.ndarray | None = None,
+    with_f1: bool = True,
+) -> dict[str, Any]:
+    """Score a matched image set.
+
+    Classes without real boxes are left out of every mean. Precision, recall,
+    and F1 use IoU 0.5 at the confidence that maximizes the mean class F1; on
+    ties the highest confidence wins. Ignored predictions count nowhere.
+
+    Args:
+        table: Output of :func:`build_match_table`.
+        image_weights: How many times each image counts, for bootstrap
+            resampling. All ones when ``None``.
+        with_f1: Also compute precision, recall, and F1 (slower).
+
+    Returns:
+        scores: ``overall`` with ``map50``, ``map50_95`` (and ``precision``,
+        ``recall``, ``f1``, ``conf``), and ``per_class`` with ``gt``, ``ap50``,
+        ``ap50_95`` (and ``precision``, ``recall``, ``f1``). Overall values are
+        ``None`` when no class has real boxes.
+    """
+    if image_weights is None:
+        weights = np.ones(len(table.gt_counts))
+    else:
+        weights = np.asarray(image_weights, dtype=np.float64)
+    positives = (table.gt_counts * weights[:, None]).sum(axis=0)
+    pred_weight = weights[table.image]
+    per_class: dict[str, dict[str, float]] = {}
+    curves: list[tuple[np.ndarray, np.ndarray, np.ndarray, float]] = []
+    for class_index, name in enumerate(table.classes):
+        if positives[class_index] <= 0:
+            continue
+        rows = table.order[class_index]
+        weight = pred_weight[rows[: table.ap_length[class_index]]]
+        ap = np.array(
+            [
+                _interpolated_ap(
+                    np.cumsum(weight * hit), np.cumsum(weight * miss), float(positives[class_index])
+                )
+                for hit, miss in zip(table.hits[class_index], table.misses[class_index])
+            ]
+        )
+        per_class[name] = {"gt": float(positives[class_index]), "ap50": float(ap[0]), "ap50_95": float(ap.mean())}
+        if with_f1:
+            outcome = table.outcome[rows]
+            weight = pred_weight[rows]
+            kept = outcome[:, 0] != IGNORED
+            curves.append(
+                (
+                    table.score[rows][kept],
+                    np.cumsum((outcome[kept, 0] == TRUE_POSITIVE) * weight[kept]),
+                    np.cumsum(weight[kept]),
+                    float(positives[class_index]),
+                )
+            )
+    if not per_class:
+        keys = ("map50", "map50_95") + (("precision", "recall", "f1", "conf") if with_f1 else ())
+        return {"overall": {key: None for key in keys}, "per_class": {}}
+    overall: dict[str, float | None] = {
+        "map50": float(np.mean([c["ap50"] for c in per_class.values()])),
+        "map50_95": float(np.mean([c["ap50_95"] for c in per_class.values()])),
+    }
+    if with_f1:
+        candidates = np.unique(np.concatenate([np.zeros(1)] + [c[0] for c in curves]))[::-1]
+        precisions, recalls = [], []
+        for scores, true_pos, kept_count, total in curves:
+            counts = np.searchsorted(-scores, -candidates, side="right")
+            tp_at = _cumulative_at(true_pos, counts)
+            kept_at = _cumulative_at(kept_count, counts)
+            precisions.append(np.divide(tp_at, kept_at, out=np.zeros_like(tp_at), where=kept_at > 0))
+            recalls.append(tp_at / total)
+        precision = np.array(precisions)
+        recall = np.array(recalls)
+        denominator = precision + recall
+        f1 = np.divide(2 * precision * recall, denominator, out=np.zeros_like(precision), where=denominator > 0)
+        best = int(np.argmax(f1.mean(axis=0)))
+        overall.update(
+            precision=float(precision[:, best].mean()),
+            recall=float(recall[:, best].mean()),
+            f1=float(f1[:, best].mean()),
+            conf=float(candidates[best]),
+        )
+        for row, name in enumerate(per_class):
+            per_class[name].update(
+                precision=float(precision[row, best]),
+                recall=float(recall[row, best]),
+                f1=float(f1[row, best]),
+            )
+    return {"overall": overall, "per_class": per_class}
+
+
+def _score_draws(tables: Mapping[str, MatchTable], weights: np.ndarray) -> dict[str, np.ndarray]:
+    """Score every table under each row of image weights.
+
+    Args:
+        tables: Method name to table.
+        weights: Array of shape ``(draws, images)``.
+
+    Returns:
+        samples: Method name to array of shape ``(draws, 2)``.
+    """
+    samples = {name: np.full((len(weights), 2), np.nan) for name in tables}
+    for draw, row in enumerate(weights):
+        for name, table in tables.items():
+            overall = score_table(table, row, with_f1=False)["overall"]
+            if overall["map50"] is not None:
+                samples[name][draw] = (overall["map50"], overall["map50_95"])
+    return samples
+
+
+def bootstrap_map(
+    tables: Mapping[str, MatchTable],
+    groups: Sequence[Any],
+    draws: int = 1000,
+    seed: int = 0,
+    workers: int = 1,
+) -> dict[str, np.ndarray]:
+    """Paired block bootstrap of mAP50 and mAP50-95.
+
+    Each draw resamples whole groups (for example stretches of consecutive
+    frames) with replacement and scores every table with the same weights, so
+    differences between methods are paired. All draws are generated up front,
+    so the result does not depend on ``workers``.
+
+    Args:
+        tables: Method name to table. All tables must cover the same images in the same order.
+        groups: Group of each image.
+        draws: Number of resamples.
+        seed: Random seed.
+        workers: Processes to spread the draws over. Callers using more than one
+            must run under ``if __name__ == "__main__":`` on Windows.
+
+    Returns:
+        samples: Method name to array of shape ``(draws, 2)`` holding
+        ``map50`` and ``map50_95``. Draws where no class has real boxes are NaN.
+
+    Raises:
+        ValueError: A table does not cover the same number of images as ``groups``.
+    """
+    names, inverse = np.unique(np.array([str(g) for g in groups]), return_inverse=True)
+    for name, table in tables.items():
+        if len(table.gt_counts) != len(inverse):
+            raise ValueError(f"{name} 的影像數 {len(table.gt_counts)} 和 groups 的 {len(inverse)} 不同")
+    rng = np.random.default_rng(seed)
+    picked = np.stack(
+        [np.bincount(rng.integers(0, len(names), len(names)), minlength=len(names)) for _ in range(draws)]
+    )
+    weights = picked[:, inverse].astype(np.float64)
+    if workers <= 1:
+        return _score_draws(tables, weights)
+    from concurrent.futures import ProcessPoolExecutor
+
+    chunks = [chunk for chunk in np.array_split(weights, workers) if len(chunk)]
+    with ProcessPoolExecutor(max_workers=len(chunks)) as pool:
+        parts = list(pool.map(_score_draws, [tables] * len(chunks), chunks))
+    return {name: np.concatenate([part[name] for part in parts]) for name in tables}
