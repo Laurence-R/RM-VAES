@@ -7,6 +7,7 @@ from rmvaes.eval.metrics import (
     FALSE_POSITIVE,
     IGNORED,
     IOU_THRESHOLDS,
+    MASK_COVERAGE,
     TRUE_POSITIVE,
     bootstrap_map,
     build_match_table,
@@ -54,22 +55,31 @@ def test_mask_coverage_equals_box_coverage_for_integer_boxes():
     )
 
 
-def test_mask_region_scores_like_the_same_box_region():
-    """One ignore box drawn as a pixel mask gives identical scores (integer coordinates)."""
-    as_boxes, as_masks = [], []
-    for item in _random_images(4):
-        regions = [list(np.rint(r)) for r in item["ignore"]]
-        preds = [(name, score, list(np.rint(box))) for name, score, box in item["pred"]]
-        as_boxes.append({**item, "ignore": regions, "pred": preds})
-        if len(regions) == 1:
-            x1, y1, x2, y2 = (int(v) for v in regions[0])
-            mask = np.zeros((600, 600), dtype=bool)
-            mask[y1:y2, x1:x2] = True
-            as_masks.append({**item, "ignore": [], "ignore_area": summed_area(mask), "pred": preds})
-        else:
-            as_masks.append(as_boxes[-1])
-    assert sum(item.get("ignore_area") is not None for item in as_masks) > 5
-    assert score_table(build_match_table(as_boxes, CLASSES)) == score_table(build_match_table(as_masks, CLASSES))
+def test_mask_region_ignores_mostly_covered_predictions_at_every_threshold():
+    mask = np.zeros((100, 100), dtype=bool)
+    mask[:, 60:] = True  # ego body on the right
+    gt = _boxes([[60, 0, 100, 40]])  # a real object in front of the body still counts
+    preds = _boxes([[60, 0, 100, 40], [50, 50, 100, 100], [20, 50, 80, 100], [0, 0, 20, 20]])
+    outcome = match_image(
+        gt, np.array([0]), _boxes([]), preds, np.zeros(4, int), np.array([0.9, 0.8, 0.7, 0.6]),
+        ignore_area=summed_area(mask),
+    )
+    assert set(outcome[0]) == {TRUE_POSITIVE}
+    assert set(outcome[1]) == {IGNORED}  # 80% on the body: ignored even at IoU 0.95
+    assert set(outcome[2]) == {FALSE_POSITIVE}  # one third on the body
+    assert set(outcome[3]) == {FALSE_POSITIVE}
+    assert MASK_COVERAGE == 0.5
+
+
+def test_mask_region_with_box_regions_keeps_the_crowd_rule_for_boxes():
+    mask = np.zeros((100, 100), dtype=bool)
+    box_region = _boxes([[0, 0, 40, 40]])
+    pred = _boxes([[0, 0, 40, 60]])  # 2/3 inside the box region, off the mask
+    outcome = match_image(
+        _boxes([]), np.array([], int), box_region, pred, np.array([0]), np.array([0.5]), ignore_area=summed_area(mask)
+    )
+    expected = np.where(IOU_THRESHOLDS <= 2 / 3, IGNORED, FALSE_POSITIVE)
+    np.testing.assert_array_equal(outcome[0], expected)
 
 
 def test_matching_takes_highest_score_first_and_each_box_once():

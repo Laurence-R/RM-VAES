@@ -342,8 +342,16 @@ def percentile(values: list[float], fraction: float) -> float:
 # 101-point interpolated AP, IoU thresholds 0.50:0.05:0.95. Ignore regions act
 # like COCO "crowd" boxes for every scored class: a prediction that matches no
 # real box but covers an ignore region (intersection over the prediction's own
-# area >= the IoU threshold) is neither a true nor a false positive. A region is
-# a box or, as an extension beyond pycocotools, a pixel mask (the ego vehicle).
+# area >= the IoU threshold) is neither a true nor a false positive.
+#
+# Extension beyond pycocotools: one pixel-mask region (the visible ego vehicle).
+# A prediction with at least MASK_COVERAGE of its box on the mask is ignored at
+# every IoU threshold. The crowd rule does not fit here: a box drawn around the
+# curved car body is only about 50-80% body, so it would still count as a false
+# positive at the higher thresholds.
+
+MASK_COVERAGE = 0.5
+"""Share of a predicted box on the ego mask above which the prediction is ignored."""
 
 IOU_THRESHOLDS = np.linspace(0.5, 0.95, int(np.round((0.95 - 0.5) / 0.05)) + 1, endpoint=True)
 """Same floats as pycocotools ``Params.iouThrs``."""
@@ -473,8 +481,8 @@ def match_image(
         pred_scores: Confidence of each prediction, shape ``(P,)``.
         thresholds: IoU thresholds, shape ``(T,)``.
         ignore_area: Optional pixel-mask ignore region as a :func:`summed_area`
-            table. Like each ignore box, it is one region: a prediction is ignored
-            when its coverage by any single region reaches the threshold.
+            table. An unmatched prediction with at least :data:`MASK_COVERAGE`
+            of its box on the mask is ignored at every threshold.
 
     Returns:
         outcome: int8 array of shape ``(P, T)`` holding ``TRUE_POSITIVE``,
@@ -489,7 +497,7 @@ def match_image(
     else:
         covered = np.zeros(count)
     if ignore_area is not None:
-        covered = np.maximum(covered, mask_coverage(pred_boxes, ignore_area))
+        covered = np.where(mask_coverage(pred_boxes, ignore_area) >= MASK_COVERAGE, np.inf, covered)
     for label in np.unique(pred_labels):
         rows = np.flatnonzero(pred_labels == label)
         rows = rows[np.argsort(-pred_scores[rows], kind="mergesort")]

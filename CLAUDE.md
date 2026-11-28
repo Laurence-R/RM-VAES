@@ -29,7 +29,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/pipeline.py` | `process_batch(hdr, model)` 是唯一入口；輸入 `(N, 3, H, W)` float32 RGB `[0, 1]`，`.fused` 是輸出 |
 | `rmvaes/config.py`、`paths.py` | 超參數只放 `config.py`；路徑只透過 `paths.py`（`REPO_ROOT`、`resolve_repo_path`） |
 | `rmvaes/tonemap.py`、`enhance.py`、`segmenter.py`、`io.py` | 管線的各個算子 |
-| `rmvaes/datasets/` | `lod.py`（依檔名開頭編號配對 RGB 與 RAW）、`rod.py`；`layout.py`（原始資料集的資料夾結構）、`splits.py`（切分規則，純函式）、`manifest.py`（清單讀寫與驗證）、`scenes.py`（縮圖） |
+| `rmvaes/datasets/` | `lod.py`（依檔名開頭編號配對 RGB 與 RAW）、`rod.py`、`rod_ego.py`（ROD 本車車身模板與每段影像的安裝側）；`layout.py`（原始資料集的資料夾結構）、`splits.py`（切分規則，純函式）、`manifest.py`（清單讀寫與驗證）、`scenes.py`（縮圖） |
 | `data/splits/` | 定案的資料清單（檔名 + SHA-256），影像不在 repo |
 | `rmvaes/eval/` | `metrics.py`（純函式的 mAP、P/R/F1）、`detection.py`（跑 YOLO、讀 YOLO 標註） |
 | `rmvaes/baselines/` | 對照方法，目前有 `sci_pp.py` |
