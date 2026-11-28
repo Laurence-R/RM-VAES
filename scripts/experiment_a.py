@@ -6,8 +6,12 @@
 Each call is one run folder under ``runs/``. Every frame is read once and every
 (method, white point) pair is rendered from it. Each file is checked against
 the SHA-256 in ``data/splits/`` while it is read. Metrics go to ``metrics.json``
-under labels ``<method>/<white point>/<subset>``; the predictions of every pair
-are kept in the run folder (not committed) for bootstrap comparisons.
+under labels ``<method>/<white point>/<subset>/<ego>``. On ROD every pair is
+scored twice from the same predictions: ``ego-mask`` treats the visible ego
+vehicle (``rmvaes.datasets.rod_ego``) as an ignore region and is the main
+result; ``no-mask`` is the sensitivity analysis. LOD has only ``no-mask``. The
+predictions of every pair are kept in the run folder (not committed) for
+bootstrap comparisons.
 """
 
 from __future__ import annotations
@@ -28,9 +32,10 @@ from rmvaes.baselines.isp import GAMMA, simple_isp
 from rmvaes.datasets import manifest as lists
 from rmvaes.datasets import rod
 from rmvaes.datasets.lod import read_voc_boxes
+from rmvaes.datasets.rod_ego import EGO_TEMPLATES, ego_mask, ego_template
 from rmvaes.device import get_device
 from rmvaes.eval.detection import COCO_FOR_LOD, COCO_FOR_ROD, LOD_CLASSES, ROD_CLASSES, ROD_IGNORED
-from rmvaes.eval.metrics import build_match_table, score_table
+from rmvaes.eval.metrics import build_match_table, score_table, summed_area
 from rmvaes.experiment import start_run
 from rmvaes.experiment.environment import file_sha256
 from rmvaes.methods import HDR_METHODS, render, to_uint8
@@ -110,11 +115,11 @@ def load_rod(root: Path, entry: dict[str, Any], points: list[float]) -> dict[str
         points: White-point percentiles.
 
     Returns:
-        frame: ``gt``, ``ignore``, ``levels``, and per white point ``hdr`` (float RGB)
-        and ``baseline`` (uint8 RGB).
+        frame: ``gt``, ``ignore``, ``ego`` (template name), ``levels``, and per white
+        point ``hdr`` (float RGB) and ``baseline`` (uint8 RGB).
 
     Raises:
-        ValueError: A file differs from the list or has an unknown class.
+        ValueError: A file differs from the list, has an unknown class, or has no ego template.
     """
     raw_path = next(path for path in entry["files"] if path.endswith(".raw"))
     label_path = next(path for path in entry["files"] if not path.endswith(".raw"))
@@ -129,6 +134,7 @@ def load_rod(root: Path, entry: dict[str, Any], points: list[float]) -> dict[str
     return {
         "gt": [(name, box) for name, box in boxes if name in ROD_CLASSES],
         "ignore": [box for name, box in boxes if name in ROD_IGNORED],
+        "ego": ego_template(entry["id"]),
         "levels": levels,
         "hdr": hdr,
         "baseline": {point: simple_isp(image) for point, image in hdr.items()},
@@ -161,6 +167,7 @@ def load_lod(root: Path, entry: dict[str, Any]) -> dict[str, Any]:
     return {
         "gt": boxes,
         "ignore": [],
+        "ego": None,
         "levels": [LOD_HDR_SCALE],
         "hdr": {None: np.ascontiguousarray(raw[..., ::-1]).astype(np.float32) / LOD_HDR_SCALE},
         "baseline": {None: np.ascontiguousarray(rgb[..., ::-1])},
@@ -241,6 +248,8 @@ def main() -> None:
         "scored_classes": list(classes),
         "ignored_classes": list(ROD_IGNORED) if args.dataset == "rod" else [],
         "class_map": mapping,
+        "ego_scoring": ["ego-mask", "no-mask"] if args.dataset == "rod" else ["no-mask"],
+        "ego_templates": EGO_TEMPLATES if args.dataset == "rod" else {},
         "limit": args.limit,
     }
     with start_run(
@@ -279,7 +288,7 @@ def main() -> None:
                             images = list(to_uint8(render(method, hdr, segmenter)))
                         predictions[(method, point)] += detect(detector, images, IMGSZ[args.dataset])
                     del hdr
-                truth += [{"gt": frame["gt"], "ignore": frame["ignore"]} for frame in frames]
+                truth += [{"gt": frame["gt"], "ignore": frame["ignore"], "ego": frame["ego"]} for frame in frames]
                 levels += [frame["levels"] for frame in frames]
                 pending = list(upcoming)
                 done = min((number + 1) * args.batch, len(entries))
@@ -292,24 +301,35 @@ def main() -> None:
             for condition in ("day", "night"):
                 subsets[condition] = [i for i, entry in enumerate(entries) if entry["condition"] == condition]
         np.savez_compressed(run.file("white_levels.npz"), ids=np.array(ids), levels=np.array(levels))
-        print(f"\n{'方法':10s} {'白點':6s} " + " ".join(f"{s:>16s}" for s in subsets))
+        areas = {name: summed_area(ego_mask(name)) for name in EGO_TEMPLATES} if args.dataset == "rod" else {}
+        variants = {"no-mask": [None] * len(entries)}
+        if args.dataset == "rod":
+            variants = {"ego-mask": [areas[t["ego"]] for t in truth], **variants}
+        print(f"\n{'方法':10s} {'白點':6s} {'車身':8s} " + " ".join(f"{s:>16s}" for s in subsets))
         for method, point in configs:
             found = predictions[(method, point)]
             save_predictions(run.file(f"predictions/{method}_{white_label(point)}.npz"), ids, found)
-            images = [
-                {**truth[i], "pred": [(mapping[n], s, b) for n, s, b in found[i] if n in mapping]}
-                for i in range(len(entries))
-            ]
-            cells = []
-            for subset, members in subsets.items():
-                scores = score_table(build_match_table([images[i] for i in members], classes))
-                if scores["overall"]["map50"] is None:
-                    cells.append(f"{'—':>16s}")
-                    continue
-                run.log_metrics(f"{method}/{white_label(point)}/{subset}", scores["overall"], scores["per_class"])
-                cells.append(f"{scores['overall']['map50']:.3f} / {scores['overall']['map50_95']:.3f}")
-            print(f"{method:10s} {white_label(point):6s} " + " ".join(cells))
-        print("（每格是 mAP50 / mAP50-95）")
+            for variant, regions in variants.items():
+                images = [
+                    {
+                        "gt": truth[i]["gt"],
+                        "ignore": truth[i]["ignore"],
+                        "ignore_area": regions[i],
+                        "pred": [(mapping[n], s, b) for n, s, b in found[i] if n in mapping],
+                    }
+                    for i in range(len(entries))
+                ]
+                cells = []
+                for subset, members in subsets.items():
+                    scores = score_table(build_match_table([images[i] for i in members], classes))
+                    if scores["overall"]["map50"] is None:
+                        cells.append(f"{'—':>16s}")
+                        continue
+                    label = f"{method}/{white_label(point)}/{subset}/{variant}"
+                    run.log_metrics(label, scores["overall"], scores["per_class"])
+                    cells.append(f"{scores['overall']['map50']:.3f} / {scores['overall']['map50_95']:.3f}")
+                print(f"{method:10s} {white_label(point):6s} {variant:8s} " + " ".join(cells))
+        print("（每格是 mAP50 / mAP50-95；ROD 的主要結果是 ego-mask，no-mask 是敏感度分析）")
 
 
 if __name__ == "__main__":

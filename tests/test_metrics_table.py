@@ -10,9 +10,12 @@ from rmvaes.eval.metrics import (
     TRUE_POSITIVE,
     bootstrap_map,
     build_match_table,
+    coverage_matrix,
+    mask_coverage,
     match_image,
     score_detector,
     score_table,
+    summed_area,
 )
 
 CLASSES = ("car", "person", "truck")
@@ -33,6 +36,40 @@ def test_ignore_region_removes_only_unmatched_predictions():
         _boxes([]), np.array([], int), ignore, _boxes([[60, 50, 80, 90]]), np.array([0]), np.array([0.5])
     )
     assert edge[0, 0] == IGNORED and set(edge[0, 1:]) == {FALSE_POSITIVE}
+
+
+def test_mask_coverage_equals_box_coverage_for_integer_boxes():
+    rng = np.random.default_rng(3)
+    mask = np.zeros((120, 160), dtype=bool)
+    mask[30:90, 40:100] = True
+    region = _boxes([[40, 30, 100, 90]])
+    corners = rng.integers(0, 150, (200, 2))
+    sizes = rng.integers(0, 60, (200, 2))
+    boxes = np.concatenate([corners, corners + sizes], axis=1).astype(np.float64)
+    expected = coverage_matrix(boxes, region)[:, 0]
+    np.testing.assert_allclose(mask_coverage(boxes, summed_area(mask)), expected)
+    # Boxes reaching outside the image count their outside part as uncovered.
+    assert mask_coverage(_boxes([[130, 100, 190, 140]]), summed_area(np.ones((120, 160), bool)))[0] == pytest.approx(
+        30 * 20 / (60 * 40)
+    )
+
+
+def test_mask_region_scores_like_the_same_box_region():
+    """One ignore box drawn as a pixel mask gives identical scores (integer coordinates)."""
+    as_boxes, as_masks = [], []
+    for item in _random_images(4):
+        regions = [list(np.rint(r)) for r in item["ignore"]]
+        preds = [(name, score, list(np.rint(box))) for name, score, box in item["pred"]]
+        as_boxes.append({**item, "ignore": regions, "pred": preds})
+        if len(regions) == 1:
+            x1, y1, x2, y2 = (int(v) for v in regions[0])
+            mask = np.zeros((600, 600), dtype=bool)
+            mask[y1:y2, x1:x2] = True
+            as_masks.append({**item, "ignore": [], "ignore_area": summed_area(mask), "pred": preds})
+        else:
+            as_masks.append(as_boxes[-1])
+    assert sum(item.get("ignore_area") is not None for item in as_masks) > 5
+    assert score_table(build_match_table(as_boxes, CLASSES)) == score_table(build_match_table(as_masks, CLASSES))
 
 
 def test_matching_takes_highest_score_first_and_each_box_once():
