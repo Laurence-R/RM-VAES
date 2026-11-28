@@ -3,13 +3,19 @@
 > 只記三件事：接下來要做什麼、已知問題、實驗數字與決策。完成的工作看 PR 與 issue。
 > 日期用 YYYY-MM-DD；決策只增加、不刪除（被取代的在後面的紀錄說明）。
 
-**最後更新**：2026-11-24
+**最後更新**：2026-11-28
 
 ## 現況
 
 - 管線（L-R）可以用：TensorRT FP16 分割、雙 CUDA stream，RTX 3080 上單張中位數 12.3 ms。
 - README 的論文表格是在另一個 repo（`E:\llie-arena`）用 ultralytics 訓練與評估出來的，**本 repo 還不能重現**，而且那批實驗的資料切分有問題（見已知問題 1）。
-- 接下來的方向：舊實驗只封存、不整理，在本 repo 用一套統一的資料切分重跑比較實驗。
+- 舊實驗已封存、不再整理：私人 repo <https://github.com/Laurence-R/llie-arena>（commit `27baf86`，權重的 SHA-256 在該 repo 的 `MANIFEST.sha256`；不含影像）。
+- 接下來做兩組實驗，兩個論點都要證明：
+
+| 實驗 | 做法 | 回答的問題 | 順序 |
+| --- | --- | --- | --- |
+| **A（主實驗）** | 固定預訓練權重（主要用 YOLO26l，COCO），只換前處理，不訓練 | 不重訓偵測器，RM-VAES 有沒有幫助 | 先做 |
+| **B** | 每種前處理各自從頭訓練偵測器（README 論文表格屬於這一型） | 偵測器可以重新適應時，RM-VAES 還有沒有用 | 之後做 |
 
 ## 下一步
 
@@ -17,22 +23,28 @@
 
 | 步驟 | Issue | 內容 |
 | --- | --- | --- |
-| ~~1~~ | ~~#23~~ | ~~封存 `llie-arena`~~ 完成：私人 repo <https://github.com/Laurence-R/llie-arena>（commit `27baf86`），權重的 SHA-256 在該 repo 的 `MANIFEST.sha256` |
-| 2 | #3 | 定一個 LOD 切分：從 `llie-arena` 收集完整的 2230 張 RGB、RAW 與標註，沿用 RGB 組（Baseline）的切分，寫成檔名清單 + sha256。先確認 Roboflow 匯出的影像是否被縮放或改過 |
-| 3 | #5 | 一支腳本：方法名稱 → 產生影像 → 訓練 YOLO26n → 在 test 上評估，結果寫進 `runs/` |
-| 4 | #8 | 只跑 Baseline 與 L-R（seed 0），看論文的主要差距在公平切分下還在不在 |
-| 5 | #9 | 補其餘 7 個方法（CLAHE、ZeroDCE++、SCI++、Linear、L-L、R-L、R-R）與多個 seed |
+| 1 | #3 | ROD、LOD 的 test 與調參清單（檔名 + sha256），含場景分段與洩漏檢查 |
+| 2 | #5 | 實驗 A 腳本：渲染影像 → 固定權重推論 → 評估（類別對應、忽略區域、bootstrap）。跑 test 之前先用調參清單定案 HDR 輸入正規化與 `imgsz` |
+| 3 | #8 | A 第一輪：YOLO26l，ROD 與 LOD，`baseline`、`linear`、`reinhard`、`clahe`、`l-r` |
+| 4 | #9 | A 延伸：SCI++、ZeroDCE++、L-L、R-L、R-R，加 YOLO26n 與另一種架構的偵測器，NOD |
+| 5 | #25 | 實驗 B：完整切分、重訓偵測器、多 seed |
 
-主表重跑完之後才考慮的研究（目前不開 issue）：消融（遮罩與高斯、CLAHE 參數、分割器）、固定偵測器權重的評估、跨資料集、場景自適應參數、Jetson Orin 移植。
+資料集：ROD（主要）、LOD、NOD（資料還在整理）；AODRaw 因為太大暫不做。跨資料集先做「各資料集分開評估」，之後再考慮「A 資料集訓練、B 資料集測試」（只有 B 型實驗需要）。資料集的位置與實際內容記在 #3。
+
+之後才考慮的研究（目前不開 issue）：消融（遮罩與高斯、CLAHE 參數、分割器）、場景自適應參數、Jetson Orin 移植。
 
 其他維護：`pynvml` 是間接依賴、應明確宣告；大型權重改用 Git LFS 或 GitHub Release；是否導入 `ruff format`。
 
 ## 已知問題
 
-1. **論文表格各方法的資料切分不一致。** `llie-arena` 的每個資料集變體是分別上傳 Roboflow、各自隨機切分的。依檔名開頭的影像編號比對：Baseline、CLAHE、ZeroDCE++、SCI++ 的 train / valid / test 完全相同；Linear、L-L、L-R、R-L、R-R 各自有自己的切分，test 集和 Baseline 只重疊 17–25 / 223 張，彼此之間 16–30 張（約 10%，等於隨機的期望值），valid 約 20%、train 約 70%。所以 RAW 系的列和 Baseline 是在幾乎不同的測試影像上評估的，「L-R 相對 Baseline +7.5 mAP50」無法分辨方法與切分的影響。現有權重也不能拿到共同的 test 集上重評，因為各自的 train 集含有其他方法的 test 影像。要公平比較只能在統一切分上重訓（下一步 2–5）。
+1. **論文表格各方法的資料切分不一致。** `llie-arena` 的每個資料集變體是分別上傳 Roboflow、各自隨機切分的。依檔名開頭的影像編號比對：Baseline、CLAHE、ZeroDCE++、SCI++ 的 train / valid / test 完全相同；Linear、L-L、L-R、R-L、R-R 各自有自己的切分，test 集和 Baseline 只重疊 17–25 / 223 張，彼此之間 16–30 張（約 10%，等於隨機的期望值），valid 約 20%、train 約 70%。所以 RAW 系的列和 Baseline 是在幾乎不同的測試影像上評估的，「L-R 相對 Baseline +7.5 mAP50」無法分辨方法與切分的影響。現有權重也不能拿到共同的 test 集上重評，因為各自的 train 集含有其他方法的 test 影像。要公平比較只能在統一切分上重訓（實驗 B，#25）。
 2. **論文測試集的數字沒有存檔。** 測試集表格是 `yolo val split=test` 的螢幕輸出，Hydra 的 `main.log` 都是空的。驗證集表格和各次訓練 `results.csv` 的 best epoch 一致（已核對 Baseline、L-R、SCI++、Linear）。
 3. **前處理變體怎麼產生的沒有紀錄。** ZeroDCE++、SCI++ 與四個 RM-VAES 變體的影像，在 `llie-arena` 裡找不到產生的程式與版本；只有一支 `clahe.py`（clip 4.0、tile 8×8），而且已從磁碟刪除、只剩 git 暫存區。重跑時以本 repo 的實作為準。
-4. **`llie-arena` 的影像資料集沒有備份。** 封存 repo 只有腳本、設定、權重與訓練紀錄，不含各資料集變體的影像與標註；原始檔仍只在這台電腦的 `E:\llie-arena\lod\`。下一步 2 會從裡面取完整的 RGB、RAW 與標註。
+4. **`llie-arena` 的影像資料集沒有備份。** 封存 repo 只有腳本、設定、權重與訓練紀錄，不含各資料集變體的影像與標註；那些變體只在這台電腦的 `E:\llie-arena\lod\`。新實驗改用 `E:\datasets\` 的原始資料。
+5. **ROD 上的 HDR 輸入正規化還沒定案。** `rmvaes/datasets/rod.py` 逐幀挑 8 / 16 / 24-bit 當分母；抽查 4 張 Train 影像時日間用 24-bit、夜間用 16-bit。推測會影響 CLAHE 的結果，還沒測（#5）。
+6. **`rmvaes/eval/metrics.py` 不能直接用在實驗 A。** 沒有忽略區域；而且是純 Python 寫法，推測在 ROD 的規模加上 bootstrap 會太慢，還沒實測（#5）。
+7. **`lod_images/ldr-dark` 不是原始檔。** 223 張都和 `E:\datasets\LOD` 的 RGB-dark 原始 JPG 不同（抽查一張像是重新編碼過）；`raw-dark` 則逐位元相同。實驗一律用原始檔。
+8. **ROD 可能有相鄰畫面跨越 Train 與 Valid。** Valid 夜間編號 6010–8009 正好是 Train 夜間編號中間缺掉的一段。編號是否照時間排列還沒確認（#3）。
 
 ## 舊實驗對照表（封存在 `Laurence-R/llie-arena`，原資料夾 `E:\llie-arena`）
 
@@ -52,7 +64,7 @@
 
 ## 實驗數字
 
-（統一切分的結果出來後記在這裡。）
+（實驗 A、B 的結果分開記在這裡，不覆蓋 README 的論文表格。）
 
 ## 決策紀錄
 
@@ -76,3 +88,9 @@
 | 2026-11-24 | CI 測試步驟用 `uv run --no-sync`；Reinhard 對 OpenCV 的測試容許 OpenCV 在最暗像素產生的 NaN（issue #7） | 原本會重新同步並編譯 TensorRT，runner 磁碟不足；Linux 上 OpenCV 最後一次 min-max 會留下略小於 0 的值再取 pow，我們的實作先 clamp |
 | 2026-11-24 | **簡化**：移除 Hydra（沒用到）、MLflow（run 資料夾已是完整紀錄）、`torchaudio`（沒 import）；刪除 `CHANGELOG.md`、`docs/ARCHITECTURE.md`（內容併入 `CLAUDE.md`），STATUS 不再列已完成項目；一個 issue 一條分支、不疊 PR | 基礎建設跑在需求前面，文件層數多過工作量；研究 repo 沒有發版，CHANGELOG 和 git log 重複。比較多個 run 時寫一支小腳本讀 `metrics.json` 即可 |
 | 2026-11-24 | **舊實驗只封存、不重建；比較實驗在本 repo 用統一切分從零重跑**。看板只留重跑主表的五步，消融與後續研究的 issue 關閉，等主表完成再開 | 舊實驗切分不一致（已知問題 1），反正要重跑才能公平比較，回想每個變體當初怎麼產生沒有價值；一次只做一步，降低同時進行的事情 |
+| 2026-11-28 | 資料集定為 ROD（主要，用公開子集）、LOD、NOD；AODRaw 暫不做 | AODRaw 完整版超過 400 GB。ROD 公開版是 Train 16,089 張、Valid 4,000 張、5 類（沒有論文的 Tricycle） |
+| 2026-11-28 | 切分原則：官方切分優先；依場景切、不依單張隨機切；沒有 val 的從 train 切約 15%；清單加 sha256 在任何訓練或測試之前定案；切分只做一次 | 連續畫面跨 split 會讓成績偏高。ROD 論文是依單張隨機切、沒有 val，本專案的 ROD 成績不能直接和它比 |
+| 2026-11-28 | **實驗 A（固定預訓練權重）為主實驗**，主要權重 YOLO26l（COCO，SHA-256 `9fe3c544f2b19bebad7ea41e76d7ad3d88b7c2f10d11d24430c5311f6b32db26`）；ROD 只用 Car、Pedestrian、Truck 算分，Cyclist、Tram 當忽略區域 | A 直接支持研究動機：偵測器多半用日間 LDR 訓練、又很難重訓，前處理也不該綁死某個偵測器。成績差異只來自前處理，也沒有訓練隨機性。Cyclist、Tram 在 COCO 沒有對等類別 |
+| 2026-11-28 | **實驗 B（每種前處理各自重訓）一定要做**，排在 A 之後（#25） | A 回答「不重訓有沒有幫助」，B 回答「可以重訓時還有沒有用」，兩個論點都重要；README 的論文表格是 B 型，舊切分的問題也要靠 B 回答。兩邊結果不論正反都如實記錄 |
+| 2026-11-28 | ROD 的 Baseline 用簡化軟體 ISP：逐幀 99.5 百分位正規化 → demosaic → 灰度世界白平衡 → gamma 1/2.2 → 8-bit PNG（完整步驟在 #5） | 公開版沒有 SDR 影像。ROD 論文 Table 3 的同類簡化 ISP 和硬體 ISP 的 AP 相同（52.1）。正規化、gamma 值與 demosaic 實作是本專案的選擇：目視比較 4 張影像，固定 24-bit 分母時夜間幾乎全黑，Baseline 會不合理地弱。LOD 的 Baseline 用相機輸出的 RGB-dark |
+| 2026-11-28 | ROD 的成績分日間、夜間、全部三組報告。B 的訓練是否日夜合併，做 B 時再定（A 不訓練，沒有這個問題） | 日夜差異很大（抽樣的 RAW 中位數約差 300 倍），RM-VAES 主要增強暗區，只看總分可能蓋掉相反的變化 |
