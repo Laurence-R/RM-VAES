@@ -707,6 +707,55 @@ def _score_draws(tables: Mapping[str, MatchTable], weights: np.ndarray) -> dict[
     return samples
 
 
+def block_weights(groups: Sequence[Any], draws: int, seed: int = 0) -> np.ndarray:
+    """Image weights of a block bootstrap.
+
+    Each draw picks as many groups as there are, with replacement, and every
+    image counts as often as its group was picked.
+
+    Args:
+        groups: Group of each image.
+        draws: Number of resamples.
+        seed: Random seed.
+
+    Returns:
+        weights: Array of shape ``(draws, images)``.
+    """
+    names, inverse = np.unique(np.array([str(g) for g in groups]), return_inverse=True)
+    rng = np.random.default_rng(seed)
+    picked = np.stack(
+        [np.bincount(rng.integers(0, len(names), len(names)), minlength=len(names)) for _ in range(draws)]
+    )
+    return picked[:, inverse].astype(np.float64)
+
+
+def percentile_interval(samples: np.ndarray, level: float = 0.95) -> tuple[float, float]:
+    """Percentile bootstrap interval of one statistic.
+
+    For a difference between two methods, subtract their samples draw by draw
+    before calling this, so the interval stays paired. NaN draws are left out.
+
+    Args:
+        samples: One value per draw.
+        level: Coverage, for example 0.95.
+
+    Returns:
+        low: Lower end.
+        high: Upper end.
+
+    Raises:
+        ValueError: No draw has a value, or ``level`` is outside ``(0, 1)``.
+    """
+    if not 0.0 < level < 1.0:
+        raise ValueError(f"level 必須在 0 和 1 之間，收到 {level}")
+    values = np.asarray(samples, dtype=np.float64)
+    values = values[~np.isnan(values)]
+    if len(values) == 0:
+        raise ValueError("沒有任何一次重抽有分數")
+    low, high = np.quantile(values, [(1.0 - level) / 2.0, (1.0 + level) / 2.0])
+    return float(low), float(high)
+
+
 def bootstrap_map(
     tables: Mapping[str, MatchTable],
     groups: Sequence[Any],
@@ -736,15 +785,10 @@ def bootstrap_map(
     Raises:
         ValueError: A table does not cover the same number of images as ``groups``.
     """
-    names, inverse = np.unique(np.array([str(g) for g in groups]), return_inverse=True)
     for name, table in tables.items():
-        if len(table.gt_counts) != len(inverse):
-            raise ValueError(f"{name} 的影像數 {len(table.gt_counts)} 和 groups 的 {len(inverse)} 不同")
-    rng = np.random.default_rng(seed)
-    picked = np.stack(
-        [np.bincount(rng.integers(0, len(names), len(names)), minlength=len(names)) for _ in range(draws)]
-    )
-    weights = picked[:, inverse].astype(np.float64)
+        if len(table.gt_counts) != len(groups):
+            raise ValueError(f"{name} 的影像數 {len(table.gt_counts)} 和 groups 的 {len(groups)} 不同")
+    weights = block_weights(groups, draws, seed)
     if workers <= 1:
         return _score_draws(tables, weights)
     from concurrent.futures import ProcessPoolExecutor

@@ -34,7 +34,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/eval/` | `metrics.py`（純函式的 mAP、P/R/F1）、`detection.py`（跑 YOLO、讀 YOLO 標註） |
 | `rmvaes/baselines/` | 對照方法，目前有 `sci_pp.py` |
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
-| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py` |
+| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`experiment_a.py`（實驗 A）、`experiment_a_compare.py`（信賴區間） |
 
 管線實作上要知道的事：
 
