@@ -1,0 +1,27 @@
+{
+  "name": "2026-11-29-lod-test-methods",
+  "experiment": "experiment-a",
+  "status": "finished",
+  "started_at": "2026-11-29T10:40:23+08:00",
+  "finished_at": "2026-11-29T10:41:13+08:00",
+  "duration_s": 49.9,
+  "argv": [
+    "scripts/experiment_a.py",
+    "--data-root",
+    "E:/datasets",
+    "--dataset",
+    "lod",
+    "--split",
+    "test",
+    "--methods",
+    "baseline",
+    "linear",
+    "reinhard",
+    "clahe",
+    "l-r",
+    "--name",
+    "lod-test-methods"
+  ],
+  "tags": {},
+  "error": null
+}

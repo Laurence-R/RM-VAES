@@ -59,7 +59,9 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="實驗 A：固定預訓練偵測器，只換前處理")
     parser.add_argument("--data-root", required=True, help="含 ROD/ 與 LOD/ 的資料夾")
     parser.add_argument("--dataset", required=True, choices=["rod", "lod"])
-    parser.add_argument("--split", required=True, help="清單裡的 split，例如 rod 的 tune / test、lod 的 val / test")
+    parser.add_argument(
+        "--split", required=True, help="清單裡的 split，例如 rod 的 tune / test、lod 的 val / test；lod 另有 all-but-val"
+    )
     parser.add_argument("--methods", nargs="+", required=True, choices=METHODS)
     parser.add_argument(
         "--white-points",
@@ -226,8 +228,7 @@ def main() -> None:
     """Render, detect, score, and record one experiment A run."""
     args = parse_args()
     root = Path(args.data_root)
-    list_path = SPLITS_DIR / f"{args.dataset}.json"
-    entries = lists.load(list_path)["splits"][args.split]
+    entries, list_files = lists.select(SPLITS_DIR, args.dataset, args.split)
     if args.limit:
         entries = entries[: args.limit]
     if file_sha256(DETECTOR) != DETECTOR_SHA256:
@@ -257,7 +258,7 @@ def main() -> None:
         name=args.name,
         experiment="experiment-a",
         config=config,
-        files={"split_list": list_path, "detector": DETECTOR},
+        files={**list_files, "detector": DETECTOR},
         runs_dir=Path(args.runs_dir),
     ) as run:
         device = get_device()

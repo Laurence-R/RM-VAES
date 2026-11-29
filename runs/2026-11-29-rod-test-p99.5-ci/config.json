@@ -1,0 +1,29 @@
+{
+  "experiment": "A-compare",
+  "source_run": "2026-11-29-rod-test-p99.5",
+  "dataset": "rod",
+  "split": "test",
+  "frames": 4000,
+  "methods": [
+    "baseline",
+    "linear",
+    "reinhard",
+    "clahe",
+    "l-r"
+  ],
+  "white_points": [
+    "p99.5"
+  ],
+  "comparisons": [
+    "l-r-minus-baseline",
+    "l-r-minus-clahe",
+    "l-r-minus-reinhard",
+    "clahe-minus-baseline",
+    "reinhard-minus-baseline",
+    "linear-minus-baseline"
+  ],
+  "draws": 1000,
+  "seed": 0,
+  "level": 0.95,
+  "primary_metric": "map50_95"
+}

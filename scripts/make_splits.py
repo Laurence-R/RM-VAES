@@ -4,7 +4,8 @@
     uv run python scripts/make_splits.py build --data-root E:/datasets --dataset rod
     uv run python scripts/make_splits.py verify --data-root E:/datasets --dataset rod
 
-``--dataset lod`` works the same way.
+``--dataset lod`` works the same way. ``guard --dataset lod`` writes the file list of the
+LOD guard frames to ``lod-guard.json``.
 
 Building needs the cache from ``index_datasets.py``; verifying only needs the data.
 """
@@ -57,7 +58,7 @@ def parse_args() -> argparse.Namespace:
         args: Parsed arguments.
     """
     parser = argparse.ArgumentParser(description="產生或驗證資料集清單")
-    parser.add_argument("command", choices=["build", "verify"])
+    parser.add_argument("command", choices=["build", "verify", "guard"])
     parser.add_argument("--data-root", required=True, help="含 ROD/ 與 LOD/ 的資料夾")
     parser.add_argument("--dataset", required=True, choices=["rod", "lod"])
     return parser.parse_args()
@@ -216,11 +217,66 @@ def build_lod(data_root: Path) -> dict[str, Any]:
     return {"dataset": "lod", "rules": rules, "splits": splits, "excluded": {"guard": [str(n) for n in sorted(near)]}}
 
 
+def build_lod_guard(data_root: Path, committed: Path) -> dict[str, Any]:
+    """File list of the frames ``lod.json`` excludes as guard.
+
+    ``lod.json`` names them without files. This rebuilds the LOD list in memory,
+    requires it to equal the committed one, and only then lists the guard
+    frames with the same rules.
+
+    Args:
+        data_root: Folder holding ``LOD/``.
+        committed: The frozen ``lod.json``.
+
+    Returns:
+        manifest: List document for ``data/splits/lod-guard.json``.
+
+    Raises:
+        ValueError: The rebuilt list differs from the committed one.
+    """
+    rebuilt = build_lod(data_root)
+    if lists.dumps(rebuilt) != committed.read_text(encoding="utf-8"):
+        raise ValueError("重建的 LOD 清單和 data/splits/lod.json 不同，不能產生 guard 清單")
+    rgb_folder, raw_folder = IMAGE_SETS["lod-rgb-dark"][0], IMAGE_SETS["lod-raw-dark"][0]
+    rgb = {int(Path(n).stem): (n, h) for n, h in cached_hashes("lod-rgb-dark").items()}
+    raw = {int(Path(n).stem): (n, h) for n, h in cached_hashes("lod-raw-dark").items()}
+    blocks = chunk(list(raw), LOD_BLOCK)
+    group_of = {number: f"block-{i:03d}" for i, block in enumerate(blocks) for number in block}
+    known = {int(e["id"]): e["group"] for entries in rebuilt["splits"].values() for e in entries}
+    if any(group_of[number] != group for number, group in known.items()):
+        raise ValueError("區塊編號和清單不一致")
+    entries = []
+    for name in rebuilt["excluded"]["guard"]:
+        number = int(name)
+        label = f"{LOD_RAW_DARK_ANNOTATIONS}/{number}.xml"
+        files = {
+            f"{rgb_folder}/{rgb[number][0]}": rgb[number][1],
+            f"{raw_folder}/{raw[number][0]}": raw[number][1],
+            label: file_sha256(data_root / label),
+        }
+        entries.append({"id": name, "condition": "dark", "group": group_of[number], "files": files})
+    rules = {
+        "source": "the frames lod.json excludes as guard; lod.json is unchanged",
+        "use": "only experiment A 'all-but-val'; never for training or for the LOD test set",
+    }
+    return {"dataset": "lod", "rules": rules, "splits": {"guard": entries}, "excluded": {"guard": []}}
+
+
 def main() -> None:
     """Build one list file, or verify the data on disk against it."""
     args = parse_args()
     data_root = Path(args.data_root)
     target = SPLITS_DIR / f"{args.dataset}.json"
+    if args.command == "guard":
+        if args.dataset != "lod":
+            sys.exit("guard 清單只用於 LOD")
+        guard = SPLITS_DIR / "lod-guard.json"
+        if guard.exists():
+            sys.exit(f"{guard} 已存在，不覆蓋")
+        document = build_lod_guard(data_root, target)
+        guard.write_text(lists.dumps(document), encoding="utf-8", newline="\n")
+        print(f"guard: {len(document['splits']['guard'])} 張\n已寫入 {guard}\nSHA-256 {file_sha256(guard)}")
+        return
     if args.command == "verify":
         problems = lists.verify(lists.load(target), data_root)
         for message in problems[:20]:

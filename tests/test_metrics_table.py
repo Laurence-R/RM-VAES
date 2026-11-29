@@ -8,9 +8,11 @@ from rmvaes.eval.metrics import (
     IGNORED,
     IOU_THRESHOLDS,
     TRUE_POSITIVE,
+    block_weights,
     bootstrap_map,
     build_match_table,
     match_image,
+    percentile_interval,
     score_detector,
     score_table,
 )
@@ -210,6 +212,29 @@ def test_bootstrap_workers_do_not_change_the_result():
     single = bootstrap_map({"a": table}, groups, draws=12, seed=3)
     spread = bootstrap_map({"a": table}, groups, draws=12, seed=3, workers=3)
     np.testing.assert_array_equal(single["a"], spread["a"])
+
+
+def test_block_weights_move_whole_groups_and_drive_the_bootstrap():
+    groups = ["a", "a", "b", "c", "c", "c"]
+    weights = block_weights(groups, draws=40, seed=2)
+    assert weights.shape == (40, 6)
+    assert np.all(weights[:, 0] == weights[:, 1]) and np.all(weights[:, 3] == weights[:, 5])
+    np.testing.assert_array_equal(weights[:, 0] + weights[:, 2] + weights[:, 3], 3)  # three groups per draw
+    images = _random_images(13, count=6)
+    table = build_match_table(images, CLASSES)
+    samples = bootstrap_map({"a": table}, groups, draws=40, seed=2)["a"]
+    expected = [score_table(table, row, with_f1=False)["overall"]["map50_95"] for row in weights]
+    np.testing.assert_allclose(samples[:, 1], expected)
+
+
+def test_percentile_interval_uses_both_tails_and_drops_nan():
+    samples = np.concatenate([np.arange(101, dtype=float), [np.nan, np.nan]])
+    assert percentile_interval(samples, 0.95) == pytest.approx((2.5, 97.5))
+    assert percentile_interval(samples, 0.5) == pytest.approx((25.0, 75.0))
+    with pytest.raises(ValueError):
+        percentile_interval(np.array([np.nan]))
+    with pytest.raises(ValueError):
+        percentile_interval(samples, 1.0)
 
 
 def test_thresholds_match_pycocotools():

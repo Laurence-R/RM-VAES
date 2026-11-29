@@ -1,0 +1,21 @@
+{
+  "name": "2026-11-29-lod-all-but-val-ci",
+  "experiment": "experiment-a",
+  "status": "finished",
+  "started_at": "2026-11-29T11:12:50+08:00",
+  "finished_at": "2026-11-29T11:13:17+08:00",
+  "duration_s": 27.0,
+  "argv": [
+    "scripts/experiment_a_compare.py",
+    "--data-root",
+    "E:/datasets",
+    "--source",
+    "runs/2026-11-29-lod-all-but-val-methods",
+    "--name",
+    "lod-all-but-val-ci",
+    "--workers",
+    "10"
+  ],
+  "tags": {},
+  "error": null
+}

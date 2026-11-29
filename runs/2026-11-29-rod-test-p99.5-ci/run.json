@@ -1,0 +1,21 @@
+{
+  "name": "2026-11-29-rod-test-p99.5-ci",
+  "experiment": "experiment-a",
+  "status": "finished",
+  "started_at": "2026-11-29T11:13:21+08:00",
+  "finished_at": "2026-11-29T11:18:08+08:00",
+  "duration_s": 287.7,
+  "argv": [
+    "scripts/experiment_a_compare.py",
+    "--data-root",
+    "E:/datasets",
+    "--source",
+    "runs/2026-11-29-rod-test-p99.5",
+    "--name",
+    "rod-test-p99.5-ci",
+    "--workers",
+    "10"
+  ],
+  "tags": {},
+  "error": null
+}

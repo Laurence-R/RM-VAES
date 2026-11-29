@@ -166,3 +166,35 @@ def test_committed_lod_list_follows_its_rules():
         for entry in entries:
             stems = {path.rsplit("/", 1)[1].split(".")[0] for path in entry["files"]}
             assert stems == {entry["id"]} and len(entry["files"]) == 3
+
+
+def test_lod_guard_list_covers_exactly_the_excluded_frames():
+    main_list = lists.load(SPLITS_DIR / "lod.json")
+    guard = lists.load(SPLITS_DIR / "lod-guard.json")["splits"]["guard"]
+    assert [e["id"] for e in guard] == main_list["excluded"]["guard"]
+    group_of = {int(e["id"]): e["group"] for entries in main_list["splits"].values() for e in entries}
+    for entry in guard:
+        stems = {path.rsplit("/", 1)[1].split(".")[0] for path in entry["files"]}
+        assert stems == {entry["id"]} and len(entry["files"]) == 3
+        assert all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in entry["files"].values())
+        # Frames two positions apart lie in the same block of 25 or in an adjacent one.
+        number = int(entry["id"])
+        block = int(entry["group"].split("-")[1])
+        for neighbour in (number - 2, number + 2):
+            if neighbour in group_of:
+                assert abs(int(group_of[neighbour].split("-")[1]) - block) <= 1
+
+
+def test_select_all_but_val_is_every_other_frame_in_order():
+    entries, files = lists.select(SPLITS_DIR, "lod", "all-but-val")
+    val = {e["id"] for e in lists.load(SPLITS_DIR / "lod.json")["splits"]["val"]}
+    numbers = [int(e["id"]) for e in entries]
+    assert len(entries) == 2030 and numbers == sorted(numbers) and not val & {e["id"] for e in entries}
+    assert sorted(numbers + [int(v) for v in val]) == list(range(2, 4461, 2))
+    assert sorted(files) == ["guard_list", "split_list"]
+    test_entries, test_files = lists.select(SPLITS_DIR, "lod", "test")
+    assert len(test_entries) == 450 and sorted(test_files) == ["split_list"]
+    with pytest.raises(ValueError):
+        lists.select(SPLITS_DIR, "rod", "all-but-val")
+    with pytest.raises(KeyError):
+        lists.select(SPLITS_DIR, "rod", "val")
