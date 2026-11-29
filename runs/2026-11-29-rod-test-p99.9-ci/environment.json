@@ -1,0 +1,74 @@
+{
+  "python": "3.13.12",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "packages": {
+    "torch": "2.14.1+cu126",
+    "torchvision": "0.29.1+cu126",
+    "ultralytics": "8.4.173",
+    "kornia": "0.8.3",
+    "numpy": "2.5.3",
+    "opencv-python": "5.0.0.93",
+    "tensorrt-cu12": "10.16.1.11",
+    "pyyaml": "6.0.3"
+  },
+  "cuda": {
+    "available": true,
+    "cuda_runtime": "12.6",
+    "cudnn": 91002,
+    "driver": "560.94",
+    "devices": [
+      {
+        "name": "NVIDIA GeForce RTX 3080",
+        "memory_mb": 10239,
+        "capability": "8.6"
+      }
+    ]
+  },
+  "files": {
+    "segmenter_pt": {
+      "path": "weights/yolo26n-sem-dark.pt",
+      "sha256": "d7cbd1f5348f06bc21fdb020e1f17454461d4b2a046a5753beaeac7f1dcecf64",
+      "size_bytes": 3437575
+    },
+    "segmenter_engine": {
+      "path": "weights/yolo26n-sem-dark.engine",
+      "sha256": "2cd9ce778b8fee53551f0bd260349955e08b0177838f94a4198dc3760a22e2db",
+      "size_bytes": 5279532
+    },
+    "uv_lock": {
+      "path": "uv.lock",
+      "sha256": "cb11305f9d03de99863e3b08c28d5a2125d1a253b2872c654653e77565740d83",
+      "size_bytes": 276014
+    },
+    "split_list": {
+      "path": "data/splits/rod.json",
+      "sha256": "44808de4603a8bf478b534d10fe9121ad53604306b169d2c1b1438711dc16518",
+      "size_bytes": 1359917
+    },
+    "predictions/baseline_p99.9.npz": {
+      "path": "runs/2026-11-29-rod-test-p99.9/predictions/baseline_p99.9.npz",
+      "sha256": "0f7061643cf54e2986858ed1036a4bd9b8735107cce6ee63a3a3afeeb037cf49",
+      "size_bytes": 8189654
+    },
+    "predictions/linear_p99.9.npz": {
+      "path": "runs/2026-11-29-rod-test-p99.9/predictions/linear_p99.9.npz",
+      "sha256": "413bc13edd1e8a9f08cdda63ce5c7b9e765e505625281baa28ac21968097fa99",
+      "size_bytes": 7468975
+    },
+    "predictions/reinhard_p99.9.npz": {
+      "path": "runs/2026-11-29-rod-test-p99.9/predictions/reinhard_p99.9.npz",
+      "sha256": "ad05bc9121b95f2e0f767b965fabf74071a77bcdbbb35f5e42e6f6218ff9c24e",
+      "size_bytes": 11269307
+    },
+    "predictions/clahe_p99.9.npz": {
+      "path": "runs/2026-11-29-rod-test-p99.9/predictions/clahe_p99.9.npz",
+      "sha256": "2dcb4c660d39c4bcfe72a26d87e335601ab664619703acf41811cc4b82509d5e",
+      "size_bytes": 11605489
+    },
+    "predictions/l-r_p99.9.npz": {
+      "path": "runs/2026-11-29-rod-test-p99.9/predictions/l-r_p99.9.npz",
+      "sha256": "3f6b5c789708ccc0d2bc14c3c473d7db7d99b37086948fb0c8aa8e9c3956c998",
+      "size_bytes": 12069630
+    }
+  }
+}
