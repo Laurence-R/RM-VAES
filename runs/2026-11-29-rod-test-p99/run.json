@@ -1,0 +1,29 @@
+{
+  "name": "2026-11-29-rod-test-p99",
+  "experiment": "experiment-a",
+  "status": "finished",
+  "started_at": "2026-11-29T11:18:28+08:00",
+  "finished_at": "2026-11-29T11:45:32+08:00",
+  "duration_s": 1624.4,
+  "argv": [
+    "scripts/experiment_a.py",
+    "--data-root",
+    "E:/datasets",
+    "--dataset",
+    "rod",
+    "--split",
+    "test",
+    "--methods",
+    "baseline",
+    "linear",
+    "reinhard",
+    "clahe",
+    "l-r",
+    "--white-points",
+    "99",
+    "--name",
+    "rod-test-p99"
+  ],
+  "tags": {},
+  "error": null
+}
