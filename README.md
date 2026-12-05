@@ -193,7 +193,7 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 
 ## 環境與執行
 
-需要 Python 3.13 與 NVIDIA GPU。PyTorch 使用 CUDA 12.6 的輪子。暗部遮罩只走 CUDA 上的 TensorRT engine。
+需要 Python 3.13 與 NVIDIA GPU。PyTorch 與 TensorRT 使用 CUDA 13.0 的輪子（支援到 RTX 50 系列，sm_120）。暗部遮罩只走 CUDA 上的 TensorRT engine。
 
 ```bash
 git clone --recurse-submodules https://github.com/Laurence-R/RM-VAES.git   # 已 clone 過：git submodule update --init
