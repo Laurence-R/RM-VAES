@@ -46,6 +46,12 @@ MOTION_FACTOR = 6.0
 """Pixels whose 9×9 mean differs by more than this many times the median (level-normalized) difference count as moved."""
 WB_BLOCK = 16
 """Block size of :func:`camera_white_balance`; LOD's camera JPEGs are a few pixels off the RAW frames."""
+WB_NEUTRAL = 0.3
+"""Largest ``(max - min) / max`` of a JPEG block's encoded RGB used for the white balance."""
+WB_CLIPPED = 0.1
+"""Largest share of a block's RAW pixels clipped at 0 used for the white balance."""
+WB_MIN_BLOCKS = 30
+"""Fewest qualifying blocks for :func:`camera_white_balance` to answer."""
 
 
 def normal_id(dark_id: str) -> str:
@@ -252,9 +258,19 @@ def camera_white_balance(normal: np.ndarray, jpeg: np.ndarray, crop: float = 0.1
     undoes (inverse smoothstep, then sRGB) and taken to camera space with
     ``cam_rgb``; the RAW frame goes there too. Per channel, the median over
     16×16 blocks of their ratio is the gain times an exposure factor that cancels
-    against green. Blocks with a clipped or very dark JPEG channel, or a RAW
-    pixel that is saturated or clipped at 0, are left out, and so is a border of ``crop`` (the
-    camera corrects lens distortion and vignetting in its JPEGs).
+    against green.
+
+    Only near-grey JPEG blocks are used (:data:`WB_NEUTRAL`): the camera's
+    picture style raises saturation, which changes the ratio of coloured blocks
+    but not of grey ones, and auto white balance is meant to keep grey grey.
+    Blocks with many RAW pixels clipped at 0 are left out too
+    (:data:`WB_CLIPPED`): LibRaw clipped negative ``rgb_cam`` results, which
+    lifts the mean of a noisy dark block and no longer maps back to camera
+    space. On train pairs the answer still moves by 5-7 % with these limits:
+    dark blocks read a higher red and a lower blue gain. Blocks with a clipped
+    or very dark JPEG channel or a saturated RAW pixel are left out, and so is
+    a border of ``crop`` (the camera corrects lens distortion and vignetting in
+    its JPEGs).
 
     Args:
         normal: Decoded ``RAW_normal`` frame.
@@ -263,7 +279,7 @@ def camera_white_balance(normal: np.ndarray, jpeg: np.ndarray, crop: float = 0.1
 
     Returns:
         wb: ``(R, 1, B)`` gains as in :class:`rmvaes.unprocess.Conditions`, or
-        ``None`` when fewer than 100 blocks qualify.
+        ``None`` when fewer than :data:`WB_MIN_BLOCKS` blocks qualify.
     """
     height, width = normal.shape[:2]
     rows, cols = slice(int(height * crop), height - int(height * crop)), slice(int(width * crop), width - int(width * crop))
@@ -271,17 +287,18 @@ def camera_white_balance(normal: np.ndarray, jpeg: np.ndarray, crop: float = 0.1
 
     def blocks(x: np.ndarray) -> np.ndarray:
         h, w = x.shape[0] // WB_BLOCK * WB_BLOCK, x.shape[1] // WB_BLOCK * WB_BLOCK
-        return x[:h, :w].reshape(h // WB_BLOCK, WB_BLOCK, w // WB_BLOCK, WB_BLOCK, 3).mean(axis=(1, 3)).reshape(-1, 3)
+        return x[:h, :w].reshape(h // WB_BLOCK, WB_BLOCK, w // WB_BLOCK, WB_BLOCK, -1).mean(axis=(1, 3)).reshape(h // WB_BLOCK * (w // WB_BLOCK), -1)
 
     raw = np.asarray(normal[rows, cols], dtype=np.float64)
     picture = np.asarray(jpeg[rows, cols], dtype=np.float64)
-    # Saturated pixels, and pixels where LibRaw clipped a negative rgb_cam result to 0, no longer map back to camera space.
-    lost = (raw.max(axis=-1, keepdims=True) >= SATURATED) | (raw.min(axis=-1, keepdims=True) <= 0)
-    saturated = blocks(np.repeat(lost.astype(np.float64), 3, axis=-1))[:, 0] > 0
+    saturated = blocks((raw.max(axis=-1, keepdims=True) >= SATURATED).astype(np.float64))[:, 0] > 0
+    clipped = blocks((raw.min(axis=-1, keepdims=True) <= 0).astype(np.float64))[:, 0]
     raw_cam = blocks(raw) @ cam_rgb.T
     encoded = blocks(picture)
-    ok = ~saturated & (encoded.max(axis=1) < 0.9) & (encoded.min(axis=1) > 0.05) & (raw_cam.min(axis=1) > 0)
-    if ok.sum() < 100:
+    neutral = encoded.max(axis=1) - encoded.min(axis=1) <= WB_NEUTRAL * encoded.max(axis=1)
+    ok = (~saturated & (clipped <= WB_CLIPPED) & neutral & (encoded.max(axis=1) < 0.9) & (encoded.min(axis=1) > 0.05)
+          & (raw_cam.min(axis=1) > 0))
+    if ok.sum() < WB_MIN_BLOCKS:
         return None
     linear = srgb_to_linear(inverse_smoothstep(torch.from_numpy(encoded[ok]))).numpy() @ cam_rgb.T
     gains = np.median(linear / raw_cam[ok], axis=0)

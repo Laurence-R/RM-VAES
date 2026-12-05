@@ -69,9 +69,11 @@ def test_bayer_slope_recovers_the_simulated_sensor():
 
 
 def test_camera_white_balance_undoes_unprocess():
+    """Near-grey blocks of a photo give back the gains :func:`unprocess` divided by."""
     rng = np.random.default_rng(0)
     yy, xx = np.meshgrid(np.linspace(0, 1, 320), np.linspace(0, 1, 480), indexing="ij")
-    srgb = np.stack([0.2 + 0.6 * xx, 0.3 + 0.5 * yy, 0.6 - 0.4 * xx * yy], axis=-1) + 0.05 * rng.random((320, 480, 3))
+    grey = 0.2 + 0.6 * xx
+    srgb = np.stack([grey + 0.05 * yy, grey, grey - 0.05 * yy], axis=-1) + 0.02 * rng.random((320, 480, 3))
     srgb = np.clip(srgb, 0, 1)
     wb = (1.8, 1.0, 1.5)
     raw = unprocess(torch.from_numpy(srgb).permute(2, 0, 1)[None].float(), [Conditions(wb, 0.05, 0.01, 0.0)], noise=False)

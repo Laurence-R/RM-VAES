@@ -36,6 +36,7 @@ LibRaw's ``cam_xyz_coeff`` does.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -243,6 +244,51 @@ def demosaic(bayer: torch.Tensor, method: str = DEMOSAIC) -> torch.Tensor:
     return torch.stack([red, green, blue], dim=1)
 
 
+DEMOSAIC_ROWS = 1024
+"""Rows demosaiced at a time by :func:`demosaic_in_strips`."""
+DEMOSAIC_MARGIN = 16
+"""Extra rows above and below each strip; more than :func:`demosaic`'s reach of 5 pixels."""
+
+
+def demosaic_in_strips(
+    bayer: torch.Tensor,
+    convert: Callable[[torch.Tensor], torch.Tensor] | None = None,
+    rows: int = DEMOSAIC_ROWS,
+    margin: int = DEMOSAIC_MARGIN,
+) -> torch.Tensor:
+    """:func:`demosaic` a large mosaic strip by strip, to bound GPU memory.
+
+    At the sensor's resolution the directional demosaic needs about 3 GB at
+    once; in strips of 1024 rows, under 1 GB. Each strip is demosaiced with
+    ``margin`` rows of real neighbours on both sides, which are then dropped,
+    so the result equals demosaicing the whole mosaic. Strips start on even
+    rows, keeping the RGGB phase.
+
+    Args:
+        bayer: Shape ``(N, 1, H, W)``.
+        convert: Applied to each demosaiced strip, for example the colour
+            matrix, so that its intermediates stay strip-sized too.
+        rows: Rows per strip, even.
+        margin: Extra rows, even.
+
+    Returns:
+        rgb: ``convert(demosaic(bayer))``, shape ``(N, C, H, W)``.
+
+    Raises:
+        ValueError: ``rows`` or ``margin`` is odd.
+    """
+    if rows % 2 or margin % 2:
+        raise ValueError(f"rows 與 margin 必須是偶數：{rows}、{margin}")
+    convert = convert or (lambda rgb: rgb)
+    height = bayer.shape[2]
+    parts = []
+    for top in range(0, height, rows):
+        low, high = max(top - margin, 0), min(top + rows + margin, height)
+        strip = convert(demosaic(bayer[:, :, low:high]))
+        parts.append(strip[:, :, top - low : top - low + min(rows, height - top)])
+    return torch.cat(parts, dim=2)
+
+
 def luminance_median(linear: torch.Tensor) -> torch.Tensor:
     """Median Rec. 709 luminance of each image, shape ``(N,)``."""
     weights = torch.tensor(LUMA_WEIGHTS, dtype=linear.dtype, device=linear.device).view(1, 3, 1, 1)
@@ -324,7 +370,7 @@ def sensor_noise(
     afterwards (:data:`rmvaes.config.LOD_DOWNSCALE`), so noise and clipping
     happen at ``scale`` times the output size: bilinear upsampling to that
     size, back to camera space, RGGB mosaic, Bayer noise, clip to ``[0, 1]``,
-    demosaic (:func:`demosaic`), ``rgb_cam``, clip to ``[0, 1]`` (LibRaw's output is
+    demosaic (:func:`demosaic`, in strips), ``rgb_cam``, clip to ``[0, 1]`` (LibRaw's output is
     unsigned, so negative results of ``rgb_cam`` are lost there too), then
     bilinear downsampling without antialiasing, as ``cv2.INTER_LINEAR`` does.
 
@@ -346,7 +392,7 @@ def sensor_noise(
         full = F.interpolate(clean, size=size, mode="bilinear", align_corners=False)
     bayer = mosaic(apply_matrix(full, _matrix(cam_rgb, full)).clamp_min(0.0))
     noisy = add_bayer_noise(bayer, a, b, generator).clamp(0.0, 1.0)
-    out = apply_matrix(demosaic(noisy), _matrix(rgb_cam, full)).clamp(0.0, 1.0)
+    out = demosaic_in_strips(noisy, lambda rgb: apply_matrix(rgb, _matrix(rgb_cam, rgb)).clamp(0.0, 1.0))
     if scale != 1:
         out = F.interpolate(out, size=(height, width), mode="bilinear", align_corners=False, antialias=False)
     return out

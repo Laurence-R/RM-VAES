@@ -9,7 +9,9 @@ a single-frame reading makes of it), the Bayer-domain slope that reproduces it,
 the camera's white balance from its JPEG, and how well the inverse ISP turns
 the JPEG back into the RAW frame. The run folder gets ``pairs.csv`` (one row per
 pair) and ``conditions.csv`` in the format ``scripts/unprocess_sbu.py`` reads,
-from the usable pairs only (neither file is committed).
+from the usable pairs only (neither file is committed). A usable pair whose JPEG
+has too few grey blocks for the white balance borrows that of a random measured
+pair (dark scenes fail more often, so dropping them would bias the brightness).
 
 ``denoise`` sweeps the guided filter's radius and ``eps`` on usable pairs,
 with the normal frame as the reference (it has noise too, about a seventh of
@@ -174,9 +176,8 @@ def measure_pair(entry: dict[str, Any], data_root: Path, device: str) -> dict[st
                     f"single_a_{name}": single[c].a, f"sim_ratio_{name}": ratio[c]}
         row |= {"a": a, "brightness": float(luminance_median(torch.from_numpy(normal).permute(2, 0, 1)[None]).item())}
         if wb is None:
-            row["error"] = "JPEG 可用的區塊太少，量不到白平衡"
-            return row
-        row |= {"wb_R": wb[0], "wb_G": wb[1], "wb_B": wb[2]} | tone_check(normal, jpeg, wb)
+            return row | {"wb_measured": False}
+        row |= {"wb_measured": True, "wb_R": wb[0], "wb_G": wb[1], "wb_B": wb[2]} | tone_check(normal, jpeg, wb)
     except (FileNotFoundError, ValueError) as exc:
         row["error"] = str(exc)
     return row
@@ -198,7 +199,8 @@ def run_conditions(args: argparse.Namespace, entries: list[dict[str, Any]], spli
         "limit": args.limit,
         "check": {"min_correlation": pairs.MIN_CORRELATION, "green_ratio": list(pairs.GREEN_RATIO),
                   "min_valid": pairs.MIN_VALID, "motion_factor": pairs.MOTION_FACTOR},
-        "wb_block": pairs.WB_BLOCK,
+        "white_balance": {"block": pairs.WB_BLOCK, "neutral": pairs.WB_NEUTRAL, "clipped": pairs.WB_CLIPPED,
+                          "min_blocks": pairs.WB_MIN_BLOCKS, "missing": "borrowed from a random measured pair, seed 0"},
         "demosaic": DEMOSAIC,
         "downscale": config.LOD_DOWNSCALE,
         "noise": {"window": config.NOISE_WINDOW, "bins": config.NOISE_BINS, "clip_sigma": config.NOISE_CLIP_SIGMA},
@@ -212,20 +214,32 @@ def run_conditions(args: argparse.Namespace, entries: list[dict[str, Any]], spli
             writer.writeheader()
             writer.writerows(rows)
         good = [r for r in rows if r.get("usable") and "error" not in r]
+        measured = [r for r in good if r["wb_measured"]]
+        if not measured:
+            raise RuntimeError("沒有任何配對量得到白平衡")
+        # Dark frames fail the white balance more often; dropping them would bias the brightness, so they borrow one.
+        rng = np.random.default_rng(0)
+        for row in good:
+            if not row["wb_measured"]:
+                donor = measured[rng.integers(len(measured))]
+                row |= {"wb_R": donor["wb_R"], "wb_G": donor["wb_G"], "wb_B": donor["wb_B"], "wb_from": donor["id"]}
         with open(run.path / "conditions.csv", "w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=CONDITION_FIELDS)
             writer.writeheader()
             writer.writerows({"id": r["id"], "wb_R": r["wb_R"], "wb_G": r["wb_G"], "wb_B": r["wb_B"],
                               "brightness": r["brightness"], "a": r["a"], "b": 0.0} for r in good)
 
-        column = lambda key: np.array([r[key] for r in good], dtype=np.float64)  # noqa: E731
+        column = lambda key, subset=good: np.array([r[key] for r in subset], dtype=np.float64)  # noqa: E731
         overall: dict[str, float] = {
             "pairs": len(rows),
             "usable": sum(bool(r.get("usable")) for r in rows),
             "measured": len(good),
+            "wb_measured": len(measured),
             "failed": sum("error" in r for r in rows),
         }
-        for key in ("wb_R", "wb_B", "brightness", "a"):
+        for key in ("wb_R", "wb_B"):
+            overall |= quantiles(column(key, measured), key)
+        for key in ("brightness", "a"):
             overall |= quantiles(column(key), key)
         for name in CHANNELS:
             overall |= quantiles(column(f"pair_a_{name}"), f"pair_a_{name}")
@@ -233,13 +247,14 @@ def run_conditions(args: argparse.Namespace, entries: list[dict[str, Any]], spli
             overall |= quantiles(column(f"sim_ratio_{name}"), f"sim_ratio_{name}")
         for name in ("smooth", "srgb"):
             for q in QUANTILES:
-                values = column(f"{name}_q{q}")
+                values = column(f"{name}_q{q}", measured)
                 overall[f"{name}_q{q}_median"] = float(np.median(values))
                 overall[f"{name}_q{q}_mean_abs"] = float(np.mean(np.abs(values)))
-        overall |= quantiles(column("smooth_rg"), "smooth_rg") | quantiles(column("smooth_bg"), "smooth_bg")
+        overall |= quantiles(column("smooth_rg", measured), "smooth_rg") | quantiles(column("smooth_bg", measured), "smooth_bg")
         run.log_metrics("train-pairs", overall=overall)
 
-        print(f"配對 {overall['pairs']} 組，可用 {overall['usable']} 組，量測完成 {overall['measured']} 組，失敗 {overall['failed']} 組")
+        print(f"配對 {overall['pairs']} 組，可用 {overall['usable']} 組，量測完成 {overall['measured']} 組"
+              f"（白平衡量到 {overall['wb_measured']} 組，其餘借用），失敗 {overall['failed']} 組")
         for name in CHANNELS:
             print(f"{name}：配對量到的 a 中位數 {overall[f'pair_a_{name}_p50']:.4g}，"
                   f"單張估計 ÷ 配對 中位數 {overall[f'single_over_pair_{name}_p50']:.2f}，"
