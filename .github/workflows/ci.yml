@@ -28,8 +28,8 @@ jobs:
       - name: Install (TensorRT is only loaded at inference time, so skip it here)
         run: >
           uv sync --frozen
-          --no-install-package tensorrt-cu12
-          --no-install-package tensorrt-cu12-libs
-          --no-install-package tensorrt-cu12-bindings
+          --no-install-package tensorrt-cu13
+          --no-install-package tensorrt-cu13-libs
+          --no-install-package tensorrt-cu13-bindings
       # --no-sync: plain `uv run` would re-sync and install the TensorRT packages skipped above.
       - run: uv run --no-sync pytest -m "not gpu" -q
