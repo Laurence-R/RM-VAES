@@ -1,0 +1,17 @@
+{
+  "name": "2026-12-06-segmentation-data",
+  "experiment": "segmenter",
+  "status": "finished",
+  "started_at": "2026-12-06T02:40:53+08:00",
+  "finished_at": "2026-12-06T02:44:45+08:00",
+  "duration_s": 232.0,
+  "argv": [
+    "scripts/make_segmentation_data.py",
+    "--source",
+    "D:/datasets/SBU-LOD",
+    "--out",
+    "D:/datasets/SBU-LOD-seg"
+  ],
+  "tags": {},
+  "error": null
+}
