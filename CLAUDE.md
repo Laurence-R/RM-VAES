@@ -31,6 +31,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/tonemap.py`、`enhance.py`、`segmenter.py`、`io.py` | 管線的各個算子 |
 | `rmvaes/encoding.py` | LOD `RAW_dark` 的 LibRaw 色調曲線（`decode()` 還原成線性值） |
 | `rmvaes/noise.py` | 單張影像的 Poisson-Gaussian 雜訊估計（純函式，逐通道 `(a, b)`） |
+| `rmvaes/denoise.py` | 線性 RGB 的降噪：GAT → guided filter → 精確無偏反 GAT，逐張逐通道的 `(a, b)`；`noise_params()` 把 `noise.py` 的擬合轉成參數 |
 | `rmvaes/clahe.py` | 高位元 CLAHE（`clahe_hbd`）：線性 RGB 進出，4096 格、格內內插、float 輸出；舊管線仍用 `enhance.apply_clahe_gpu` |
 | `rmvaes/datasets/` | `lod.py`（依檔名開頭編號配對 RGB 與 RAW、讀 VOC 標註）；`layout.py`（LOD 的資料夾結構）、`splits.py`（切分規則，純函式）、`manifest.py`（清單讀寫與驗證）、`scenes.py`（縮圖） |
 | `data/splits/` | 定案的資料清單（檔名 + SHA-256），影像不在 repo。目前只有 `lod.json`（2026-12-05 定案，#37） |
