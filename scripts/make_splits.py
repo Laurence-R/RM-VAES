@@ -106,7 +106,7 @@ def build_lod(data_root: Path) -> dict[str, Any]:
         tree = ET.parse(data_root / LOD_RAW_DARK_ANNOTATIONS / f"{number}.xml")
         labels[number] = [str(item.findtext("name")) for item in tree.getroot().findall("object")]
     blocks = chunk(list(raw), LOD_BLOCK)
-    assignment, deviation = assign_blocks(blocks, labels, LOD_RATIOS, SEED)
+    assignment, deviation = assign_blocks(blocks, labels, LOD_RATIOS, SEED, guard=LOD_GUARD, protected="test")
     split_of = {number: assignment[i] for i, block in enumerate(blocks) for number in block}
     group_of = {number: f"block-{i:03d}" for i, block in enumerate(blocks) for number in block}
     near = guard_frames(split_of, "test", LOD_GUARD)
@@ -128,11 +128,16 @@ def build_lod(data_root: Path) -> dict[str, Any]:
                 },
             }
         )
+    final = split_class_deviation(splits, labels)
+    if abs(final - deviation) > 1e-9:
+        raise ValueError(f"切分評分不一致：{deviation} 與 {final}")
     rules = {
         "tune_split": "val",
-        "assignment": f"blocks of {LOD_BLOCK} consecutive frames, ratios {LOD_RATIOS}, class-balanced",
-        "worst_class_deviation_before_guard": round(deviation, 4),
-        "worst_class_deviation_after_guard": round(split_class_deviation(splits, labels), 4),
+        "assignment": (
+            f"blocks of {LOD_BLOCK} consecutive frames, ratios {LOD_RATIOS}, "
+            "class-balanced on the lists left after the guard"
+        ),
+        "worst_class_deviation": round(final, 4),
         "guard": f"train/val frames within {LOD_GUARD} positions of a test frame are excluded",
         "group": "the block; the unit for block bootstrap",
         "seed": SEED,
@@ -151,6 +156,8 @@ def main() -> None:
             print(message)
         print(f"共 {len(problems)} 個問題" if problems else "全部相符")
         sys.exit(1 if problems else 0)
+    if target.exists():
+        sys.exit(f"{target} 已存在。清單定案後不重切（CLAUDE.md 規則 7）")
     document = build_lod(data_root)
     SPLITS_DIR.mkdir(parents=True, exist_ok=True)
     target.write_text(lists.dumps(document), encoding="utf-8", newline="\n")

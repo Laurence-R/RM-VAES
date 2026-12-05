@@ -30,7 +30,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/config.py`、`paths.py` | 超參數只放 `config.py`；路徑只透過 `paths.py`（`REPO_ROOT`、`resolve_repo_path`） |
 | `rmvaes/tonemap.py`、`enhance.py`、`segmenter.py`、`io.py` | 管線的各個算子 |
 | `rmvaes/datasets/` | `lod.py`（依檔名開頭編號配對 RGB 與 RAW、讀 VOC 標註）；`layout.py`（LOD 的資料夾結構）、`splits.py`（切分規則，純函式）、`manifest.py`（清單讀寫與驗證）、`scenes.py`（縮圖） |
-| `data/splits/` | 定案的資料清單（檔名 + SHA-256），影像不在 repo。LOD 要重新切分，目前還沒有清單 |
+| `data/splits/` | 定案的資料清單（檔名 + SHA-256），影像不在 repo。目前只有 `lod.json`（2026-12-05 定案，#37） |
 | `rmvaes/eval/` | `metrics.py`（純函式的 mAP、P/R/F1）、`detection.py`（跑 YOLO、讀 YOLO 標註） |
 | `rmvaes/methods.py` | 共用 RM-VAES 算子的對照方法：`linear`、`reinhard`、`clahe`、`l-r` |
 | `rmvaes/baselines/` | 外部對照方法，目前有 `sci_pp.py`（SCI++）；ZeroDCE++ 待加入 |
