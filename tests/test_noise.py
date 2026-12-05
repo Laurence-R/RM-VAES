@@ -3,8 +3,9 @@
 import cv2
 import numpy as np
 import pytest
+import torch
 
-from rmvaes.encoding import decode, encode, libraw_curve
+from rmvaes.encoding import decode, decode_tensor, encode, encode_tensor, libraw_curve
 from rmvaes.noise import box_residual, clipped_variance, estimate_image_noise, estimate_noise, fit_line
 
 
@@ -27,6 +28,12 @@ def test_decode_inverts_encode_and_is_monotonic():
     assert y[0] == 0 and y[-1] == pytest.approx(1.0)
     assert np.max(np.abs(decode(y) - x)) < 1e-12
     assert np.all(decode(np.array([-0.1, 1.2])) == np.array([0.0, 1.0]))
+
+
+def test_tensor_versions_match_numpy():
+    x = np.linspace(0, 1, 10001)
+    assert np.abs(encode_tensor(torch.from_numpy(x)).numpy() - encode(x)).max() < 1e-12
+    assert np.abs(decode_tensor(torch.from_numpy(x)).numpy() - decode(x)).max() < 1e-12
 
 
 def test_libraw_curve_rejects_curves_without_a_toe():

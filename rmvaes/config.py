@@ -26,3 +26,10 @@ NOISE_CLIP_SIGMA = 4.0
 """Residuals beyond this many robust standard deviations are treated as edges, not noise."""
 NOISE_MIN_COUNT = 2000
 """Fewest residuals a bin needs to enter the fit."""
+
+HBD_CLAHE_BINS = 4096
+"""Histogram bins of the high-bit-depth CLAHE, spread evenly along its axis."""
+HBD_CLAHE_AXIS = "bt709"
+"""Axis of the HBD CLAHE histogram: ``"bt709"`` (encoded luminance) or ``"log2"``."""
+HBD_CLAHE_LOG2_MIN = -16.0
+"""Darkest luminance of the ``"log2"`` axis; darker pixels share the first bin."""
