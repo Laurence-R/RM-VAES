@@ -1,0 +1,23 @@
+{
+  "name": "2026-12-06-unprocess-sbu-pairs",
+  "experiment": "inverse-isp",
+  "status": "finished",
+  "started_at": "2026-12-06T02:06:43+08:00",
+  "finished_at": "2026-12-06T02:17:31+08:00",
+  "duration_s": 648.6,
+  "argv": [
+    "scripts/unprocess_sbu.py",
+    "--data-root",
+    "D:/datasets",
+    "--conditions",
+    "runs/2026-12-06-lod-pairs-conditions/conditions.csv",
+    "--out",
+    "D:/datasets/SBU-LOD",
+    "--name",
+    "unprocess-sbu-pairs",
+    "--workers",
+    "4"
+  ],
+  "tags": {},
+  "error": null
+}

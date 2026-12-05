@@ -1,0 +1,11 @@
+{
+  "commit": "191c07cbba4f7b7b03134a068d9685c107a70e30",
+  "branch": "feat/52-pair-validation",
+  "dirty": true,
+  "untracked": [
+    "runs/2026-12-06-lod-pairs-denoise/config.json",
+    "runs/2026-12-06-lod-pairs-denoise/environment.json",
+    "runs/2026-12-06-lod-pairs-denoise/git.json",
+    "runs/2026-12-06-lod-pairs-denoise/run.json"
+  ]
+}
