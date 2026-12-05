@@ -1,0 +1,15 @@
+{
+  "split": "train",
+  "images": 1600,
+  "limit": null,
+  "curve": {
+    "power": 0.45004500450045004,
+    "slope": 4.5,
+    "toe": 0.01805015569378791,
+    "offset": 0.09925780616013971
+  },
+  "window": 9,
+  "bins": 16,
+  "clip_sigma": 4.0,
+  "min_count": 2000
+}

@@ -1,0 +1,15 @@
+{
+  "name": "2026-12-05-noise-lod-train",
+  "experiment": "noise-params",
+  "status": "finished",
+  "started_at": "2026-12-05T20:39:52+08:00",
+  "finished_at": "2026-12-05T20:44:22+08:00",
+  "duration_s": 269.9,
+  "argv": [
+    "scripts/estimate_noise.py",
+    "--data-root",
+    "D:/datasets"
+  ],
+  "tags": {},
+  "error": null
+}
