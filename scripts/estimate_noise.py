@@ -65,7 +65,7 @@ def estimate_file(path: Path) -> dict[str, Any]:
         return {"error": str(exc)}
     row: dict[str, Any] = {}
     for name, fit in zip(CHANNELS, fits):
-        row |= {f"a_{name}": fit.a, f"b_{name}": fit.b, f"r2_{name}": fit.r2, f"bins_{name}": len(fit.means)}
+        row |= {f"a_{name}": fit.a, f"b_{name}": fit.b, f"r2_{name}": fit.r2, f"error_{name}": fit.error, f"bins_{name}": int(fit.kept.sum())}
     return row
 
 
@@ -78,8 +78,10 @@ def summarize(rows: list[dict[str, Any]]) -> tuple[dict[str, float], dict[str, d
     Returns:
         overall: Image count, how far ``a`` spreads between images, and the
             channel ratios of ``a``.
-        per_channel: For each channel, quantiles of ``a``, ``b`` and ``r2``, and
-            of ``b / a**2`` (constant across images if only the exposure gain changes).
+        per_channel: For each channel, quantiles of ``a`` and ``b``, the median
+            ``r2`` and relative fit error with the share of large errors, quantiles of the
+            mean offset ``-b / a``, the count of fits with ``a <= 0``, and the
+            median number of bins the line was fitted to.
     """
 
     def column(key: str) -> np.ndarray:
@@ -90,18 +92,19 @@ def summarize(rows: list[dict[str, Any]]) -> tuple[dict[str, float], dict[str, d
         a, b, r2 = column(f"a_{name}"), column(f"b_{name}"), column(f"r2_{name}")
         stats = {f"a_p{q}": float(np.percentile(a, q)) for q in (10, 50, 90)}
         stats |= {f"b_p{q}": float(np.percentile(b, q)) for q in (10, 50, 90)}
-        stats |= {"r2_median": float(np.median(r2)), "r2_below_0.9": float(np.mean(r2 < 0.9))}
-        positive = (a > 0) & (b > 0)
-        ratio = b[positive] / a[positive] ** 2
-        stats |= {f"b_over_a2_p{q}": float(np.percentile(ratio, q)) if ratio.size else None for q in (25, 50, 75)}
-        stats["b_zero_share"] = float(np.mean(b == 0))
+        error = column(f"error_{name}")
+        stats |= {"r2_median": float(np.median(r2)), "error_median": float(np.median(error))}
+        stats |= {"error_above_0.1": float(np.mean(error > 0.1)), "error_above_0.2": float(np.mean(error > 0.2))}
+        offset = -b[a > 0] / a[a > 0]
+        stats |= {f"offset_p{q}": float(np.percentile(offset, q)) for q in (10, 50, 90)}
+        stats |= {"a_not_positive": int(np.sum(a <= 0)), "bins_kept_median": float(np.median(column(f"bins_{name}")))}
         per_channel[name] = stats
     a_g = column("a_G")
     overall = {
         "images": len(rows),
         "a_G_p90_over_p10": float(np.percentile(a_g, 90) / np.percentile(a_g, 10)),
-        "a_R_over_a_G_median": float(np.median(column("a_R") / a_g)),
-        "a_B_over_a_G_median": float(np.median(column("a_B") / a_g)),
+        "a_R_over_a_G_median": float(np.median(column("a_R")[a_g > 0] / a_g[a_g > 0])),
+        "a_B_over_a_G_median": float(np.median(column("a_B")[a_g > 0] / a_g[a_g > 0])),
     }
     return overall, per_channel
 
@@ -132,7 +135,7 @@ def main() -> None:
         rows, failed = [], []
         for entry, result in zip(entries, results):
             (failed if "error" in result else rows).append({"id": entry["id"], **result})
-        fields = ["id", *(f"{k}_{c}" for c in CHANNELS for k in ("a", "b", "r2", "bins"))]
+        fields = ["id", *(f"{k}_{c}" for c in CHANNELS for k in ("a", "b", "r2", "error", "bins"))]
         with open(run.path / "noise.csv", "w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
@@ -145,7 +148,7 @@ def main() -> None:
         print(f"完成 {len(rows)} 張，失敗 {len(failed)} 張；結果在 {run.path}")
         for name, stats in per_channel.items():
             print(f"{name}: a 中位數 {stats['a_p50']:.3g}（p10 {stats['a_p10']:.3g}、p90 {stats['a_p90']:.3g}），"
-                  f"R² 中位數 {stats['r2_median']:.3f}，b = 0 的比例 {stats['b_zero_share']:.0%}")
+                  f"相對誤差中位數 {stats['error_median']:.3f}（> 0.2 占 {stats['error_above_0.2']:.1%}），a ≤ 0 共 {stats['a_not_positive']} 張")
 
 
 if __name__ == "__main__":

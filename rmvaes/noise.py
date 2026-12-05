@@ -51,7 +51,9 @@ class NoiseFit:
     Attributes:
         a: Signal-dependent (shot) term.
         b: Intercept. Negative on LOD, where the mean carries a small offset.
-        r2: Coefficient of determination of the line over the kept bins.
+        r2: Coefficient of determination of the line over the kept bins. Low for
+            a nearly flat line even when it fits well; prefer ``error``.
+        error: Median ``|measured - predicted| / predicted`` over the kept bins.
         means: Mean intensity of each bin.
         variances: Sigma-clipped residual variance of each bin.
         counts: Pixels in each bin.
@@ -61,6 +63,7 @@ class NoiseFit:
     a: float
     b: float
     r2: float
+    error: float
     means: np.ndarray
     variances: np.ndarray
     counts: np.ndarray
@@ -159,36 +162,36 @@ def fit_line(
     means: np.ndarray,
     variances: np.ndarray,
     counts: np.ndarray,
-    max_relative_error: float = 0.5,
-    max_dropped: float = 0.25,
+    min_tolerance: float = 0.1,
 ) -> tuple[float, float, float, np.ndarray]:
-    """Fit ``variance = a * mean + b`` with each bin weighted by its precision.
+    """Fit ``variance = a * mean + b`` robustly, then weight each bin by its precision.
 
-    A sample variance from ``n`` Gaussian values has standard error about
-    ``variance * sqrt(2 / n)``, so each bin is weighted by ``n / variance**2``.
-    The variance in the weight is the line's prediction, refined over a few
-    passes, not the measured one, and it is floored at 5 % of the median
+    Bright bins of a night image are mostly lamps and glare: texture inflates
+    their variance and saturation cuts it, so a fair share of bins can sit off
+    the line. The line is first found by least median of squares (Rousseeuw,
+    1984): every line through two bins is tried and the one with the smallest
+    median squared relative error ``(measured - predicted) / predicted`` wins.
+    That holds as long as half the bins follow the noise model. Bins within
+    2.5 robust standard deviations of that line (but at least ``min_tolerance``)
+    are the inliers.
+
+    The inliers are then fitted by weighted least squares. A sample variance from
+    ``n`` Gaussian values has standard error about ``variance * sqrt(2 / n)``, so
+    each bin is weighted by ``n / variance**2``, with the variance taken from the
+    line's prediction rather than the measurement, floored at 5 % of the median
     measured variance.
-
-    Weighting alone cannot reject a bad bin, such as a black border that measures
-    no variance or a bin full of texture. Each bin is therefore checked against
-    the line fitted without it (a bad bin pulls the full fit towards itself and
-    would look fine). While some bin is off by more than ``max_relative_error``
-    of that prediction, the worst one is dropped, at most ``max_dropped`` of the
-    bins in total.
 
     Args:
         means: Bin means.
         variances: Bin variances.
         counts: Bin sizes.
-        max_relative_error: ``|measured - predicted| / predicted`` above which a bin is an outlier.
-        max_dropped: Largest share of bins that may be dropped.
+        min_tolerance: Smallest relative error still counted as an inlier.
 
     Returns:
         a: Slope.
         b: Intercept; may be negative.
-        r2: Unweighted coefficient of determination over the kept bins.
-        kept: Boolean mask of the bins the line was fitted to.
+        r2: Unweighted coefficient of determination over the inliers.
+        kept: Boolean mask of the inliers.
 
     Raises:
         ValueError: Fewer than two bins.
@@ -196,22 +199,35 @@ def fit_line(
     m, v, n = (np.asarray(x, dtype=np.float64) for x in (means, variances, counts))
     if m.size < 2:
         raise ValueError("至少需要兩個亮度區間才能擬合")
-    kept = np.ones(m.size, dtype=bool)
     floor = 0.05 * np.median(v) + 1e-30
-    budget = int(max_dropped * m.size)
-    while budget > 0 and kept.sum() > 3:
-        error = np.full(m.size, -1.0)
-        for i in np.flatnonzero(kept):
-            others = kept.copy()
-            others[i] = False
-            a, b = _weighted_line(m[others], v[others], n[others])
-            error[i] = abs(v[i] - (a * m[i] + b)) / max(a * m[i] + b, floor)
-        worst = int(np.argmax(error))
-        if error[worst] <= max_relative_error:
-            break
-        kept[worst] = False
-        budget -= 1
+
+    def relative_error(a: float, b: float) -> np.ndarray:
+        return (v - (a * m + b)) / np.maximum(a * m + b, floor)
+
+    best = (np.inf, 0.0, 0.0)
+    for i in range(m.size):
+        for j in range(i + 1, m.size):
+            if m[j] == m[i]:
+                continue
+            a = (v[j] - v[i]) / (m[j] - m[i])
+            b = v[i] - a * m[i]
+            score = float(np.median(relative_error(a, b) ** 2))
+            if score < best[0]:
+                best = (score, a, b)
+    score, a, b = best
+    if not np.isfinite(score):
+        a, b = _weighted_line(m, v, n)
+        score = float(np.median(relative_error(a, b) ** 2))
+    scale = 1.4826 * (1 + 5 / max(m.size - 2, 1)) * np.sqrt(score)
+    tolerance = max(2.5 * scale, min_tolerance)
+    kept = np.abs(relative_error(a, b)) <= tolerance
+    if kept.sum() < 2:
+        kept[:] = True
     a, b = _weighted_line(m[kept], v[kept], n[kept])
+    refined = np.abs(relative_error(a, b)) <= tolerance
+    if refined.sum() >= 2 and not np.array_equal(refined, kept):
+        kept = refined
+        a, b = _weighted_line(m[kept], v[kept], n[kept])
     residual = v[kept] - (a * m[kept] + b)
     spread = np.sum((v[kept] - v[kept].mean()) ** 2)
     r2 = 1 - float(np.sum(residual**2) / spread) if spread > 0 else 1.0
@@ -263,7 +279,11 @@ def estimate_noise(
         raise ValueError("可用的亮度區間少於兩個")
     means, variances, counts = (np.array(column) for column in zip(*rows))
     a, b, r2, kept = fit_line(means, variances, counts)
-    return NoiseFit(a=a, b=b, r2=r2, means=means, variances=variances, counts=counts.astype(np.int64), kept=kept)
+    predicted = np.maximum(a * means[kept] + b, 1e-30)
+    error = float(np.median(np.abs(variances[kept] - predicted) / predicted))
+    return NoiseFit(
+        a=a, b=b, r2=r2, error=error, means=means, variances=variances, counts=counts.astype(np.int64), kept=kept
+    )
 
 
 def estimate_image_noise(linear: np.ndarray, **options: float) -> list[NoiseFit]:

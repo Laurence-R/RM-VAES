@@ -62,6 +62,13 @@ def test_fit_line_recovers_a_line_including_a_negative_intercept():
     v[0], v[6] = 1e-12, 3 * v[6]
     a, b, _, kept = fit_line(m, v, np.full(10, 1000))
     assert a == pytest.approx(0.02, rel=1e-6) and list(np.flatnonzero(~kept)) == [0, 6]
+    # Up to half the bins may be off the line: the bright end of a night image.
+    m = np.linspace(0.02, 0.8, 16)
+    v = 0.02 * (m - 0.01) * (1 + 0.02 * np.cos(7 * m))
+    v[9:] = [0.03, 0.05, 0.02, 0.001, 0.004, 0.06, 0.002]
+    a, b, _, kept = fit_line(m, v, np.full(16, 1000))
+    assert (a, -b / a) == pytest.approx((0.02, 0.01), rel=0.05)
+    assert kept[:9].all() and not kept[9:].any()
     with pytest.raises(ValueError):
         fit_line(m[:1], m[:1], np.ones(1))
 
