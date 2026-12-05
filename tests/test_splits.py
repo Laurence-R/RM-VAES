@@ -57,37 +57,6 @@ def test_assign_blocks_keeps_requested_sizes_and_balances_classes():
     assert deviation < 0.01
 
 
-def _final_deviation(assignment, blocks, labels, guard):
-    """Deviation of the final lists, computed the slow way through ``guard_frames``."""
-    split_of = {frame: assignment[i] for i, block in enumerate(blocks) for frame in block}
-    near = guard_frames(split_of, "test", guard)
-    kept = {frame: name for frame, name in split_of.items() if frame not in near}
-    classes = sorted({c for names in labels.values() for c in names})
-    total_frames = len(kept)
-    worst = 0.0
-    for name in set(kept.values()):
-        frames = [f for f, n in kept.items() if n == name]
-        for c in classes:
-            boxes = sum(labels[f].count(c) for f in frames)
-            all_boxes = sum(labels[f].count(c) for f in kept)
-            worst = max(worst, abs((boxes / all_boxes) / (len(frames) / total_frames) - 1))
-    return worst
-
-
-def test_guarded_assignment_scores_the_final_lists():
-    rng = np.random.default_rng(3)
-    labels = {i: list(rng.choice(["car", "bus", "chair"], size=rng.integers(1, 4))) for i in range(0, 800, 2)}
-    blocks = chunk(labels, 10)
-    ratios = {"train": 0.7, "val": 0.1, "test": 0.2}
-    guarded, deviation = assign_blocks(blocks, labels, ratios, seed=0, trials=300, guard=3)
-    assert deviation == pytest.approx(_final_deviation(guarded, blocks, labels, 3))
-    plain, _ = assign_blocks(blocks, labels, ratios, seed=0, trials=300)
-    assert deviation <= _final_deviation(plain, blocks, labels, 3)
-    assert [guarded.count(name) for name in ratios] == [28, 4, 8]
-    with pytest.raises(ValueError):
-        assign_blocks(blocks, labels, ratios, seed=0, guard=3, protected="holdout")
-
-
 def test_assign_blocks_rejects_bad_ratios():
     with pytest.raises(ValueError):
         assign_blocks([[1]], {1: ["car"]}, {"train": 0.5, "test": 0.4}, seed=0)
@@ -142,7 +111,7 @@ def test_committed_list_is_well_formed(path):
     json.loads(path.read_text(encoding="utf-8"))
     ids = [e["id"] for entries in document["splits"].values() for e in entries]
     assert len(ids) == len(set(ids)), "同一張影像出現在兩個 split"
-    assert not set(ids) & set(document["excluded"]["guard"])
+    assert not set(ids) & set().union(*document["excluded"].values())
     owner: dict[str, str] = {}
     for name, entries in document["splits"].items():
         assert entries
@@ -157,23 +126,20 @@ def test_committed_list_is_well_formed(path):
 def test_committed_lod_list_follows_its_rules():
     document = lists.load(SPLITS_DIR / "lod.json")
     split_of = {int(e["id"]): name for name, entries in document["splits"].items() for e in entries}
-    excluded = {int(v) for v in document["excluded"]["guard"]}
-    # The whole release is accounted for: 2230 short exposures with even numbers.
-    assert sorted(set(split_of) | excluded) == list(range(2, 4461, 2))
+    # The whole release is used: 2230 short exposures with even numbers, none excluded.
+    assert sorted(split_of) == list(range(2, 4461, 2))
+    assert document["excluded"] == {}
+    # Same sizes as the split used by RAW-Adapter and later LOD papers; val comes out of the 1800.
     assert {name: len(entries) for name, entries in document["splits"].items()} == {
-        "train": 1415,
-        "val": 195,
-        "test": 450,
+        "train": 1600,
+        "val": 200,
+        "test": 430,
     }
-    assert len(excluded) == 170
     assert document["rules"]["tune_split"] == "val"
-    assert document["rules"]["worst_class_deviation"] < 0.31
-    ordered = sorted(set(split_of) | excluded)
-    test_positions = np.array([i for i, n in enumerate(ordered) if split_of.get(n) == "test"])
-    for position, number in enumerate(ordered):
-        if split_of.get(number) in ("train", "val"):
-            assert not within_guard(position, test_positions, 5), number
+    groups: dict[str, list[int]] = {}
     for entries in document["splits"].values():
         for entry in entries:
+            groups.setdefault(entry["group"], []).append(int(entry["id"]))
             stems = {path.rsplit("/", 1)[1].split(".")[0] for path in entry["files"]}
             assert stems == {entry["id"]} and len(entry["files"]) == 3
+    assert all(len(ids) == 10 for ids in groups.values())

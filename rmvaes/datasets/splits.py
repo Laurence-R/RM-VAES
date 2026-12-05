@@ -120,53 +120,18 @@ def _class_deviation(
     return worst
 
 
-def _guarded_deviation(
-    frame_split: np.ndarray,
-    frame_counts: np.ndarray,
-    split_count: int,
-    protected: int,
-    guard: int,
-) -> float:
-    """Worst class deviation of the final lists, after the guard frames are removed.
-
-    Args:
-        frame_split: Split index of every frame, in sorted id order.
-        frame_counts: Boxes per ``(frame, class)``, same order.
-        split_count: Number of splits.
-        protected: Index of the split whose neighbours are removed.
-        guard: Number of positions on each side.
-
-    Returns:
-        deviation: ``max |class share / frame share - 1|`` over splits and classes.
-    """
-    inside = frame_split == protected
-    near = np.convolve(inside, np.ones(2 * guard + 1), mode="same") > 0
-    keep = ~(near & ~inside)
-    onehot = (frame_split[None, :] == np.arange(split_count)[:, None]) & keep[None, :]
-    boxes = onehot.astype(np.float64) @ frame_counts
-    frames = onehot.sum(axis=1).astype(np.float64)
-    share = boxes / boxes.sum(axis=0)
-    return float(np.max(np.abs(share / (frames / frames.sum())[:, None] - 1)))
-
-
 def assign_blocks(
     blocks: Sequence[Sequence[int]],
     labels: Mapping[int, Sequence[str]],
     ratios: Mapping[str, float],
     seed: int,
     trials: int = 20000,
-    guard: int = 0,
-    protected: str = "test",
 ) -> tuple[list[str], float]:
     """Assign whole blocks to splits, keeping every class close to the target ratios.
 
     Draws ``trials`` random assignments with the requested number of blocks per
     split and keeps the one whose worst class is closest to its target. Only
     ground-truth labels are used, never any detector output.
-
-    With ``guard`` set, each candidate is scored on the lists that remain after
-    :func:`guard_frames` removes the neighbours of ``protected``, so the final
-    lists are balanced rather than the lists before the guard.
 
     Args:
         blocks: Output of :func:`chunk`.
@@ -175,23 +140,16 @@ def assign_blocks(
             the blocks left over after rounding.
         seed: Random seed.
         trials: Number of random assignments to try.
-        guard: Positions on each side of ``protected`` that are removed. ``0``
-            scores the lists before any guard.
-        protected: Split whose neighbours the guard removes.
 
     Returns:
         assignment: Split name of every block.
-        deviation: Worst relative class error of the chosen assignment. Without
-        a guard it is ``max |share - target| / target``; with a guard it is
-        ``max |class share / frame share - 1|`` of the final lists.
+        deviation: Worst relative class error of the chosen assignment.
 
     Raises:
-        ValueError: ``ratios`` does not sum to 1, or ``protected`` is not a split.
+        ValueError: ``ratios`` does not sum to 1.
     """
     if abs(sum(ratios.values()) - 1.0) > 1e-9:
         raise ValueError(f"比例加總必須是 1：{dict(ratios)}")
-    if guard and protected not in ratios:
-        raise ValueError(f"找不到要保護的 split：{protected}")
     classes = sorted({name for names in labels.values() for name in names})
     column = {name: i for i, name in enumerate(classes)}
     counts = np.zeros((len(blocks), len(classes)))
@@ -199,27 +157,6 @@ def assign_blocks(
         for frame in block:
             for name in labels[frame]:
                 counts[row, column[name]] += 1
-    names = list(ratios)
-    if guard:
-        frames = [frame for block in blocks for frame in block]
-        if frames != sorted(frames):
-            raise ValueError("區塊必須依編號排序")
-        block_of = np.array([row for row, block in enumerate(blocks) for _ in block])
-        frame_counts = np.zeros((len(frames), len(classes)))
-        for index, frame in enumerate(frames):
-            for name in labels[frame]:
-                frame_counts[index, column[name]] += 1
-
-        def score(candidate: list[str]) -> float:
-            split_index = np.array([names.index(name) for name in candidate])
-            return _guarded_deviation(
-                split_index[block_of], frame_counts, len(names), names.index(protected), guard
-            )
-    else:
-
-        def score(candidate: list[str]) -> float:
-            return _class_deviation(candidate, counts, ratios)
-
     first, *others = ratios
     base: list[str] = []
     for split in others:
@@ -230,9 +167,9 @@ def assign_blocks(
     best_score = float("inf")
     for _ in range(trials):
         candidate = [str(v) for v in rng.permutation(base)]
-        value = score(candidate)
-        if value < best_score:
-            best, best_score = candidate, value
+        score = _class_deviation(candidate, counts, ratios)
+        if score < best_score:
+            best, best_score = candidate, score
     return best, best_score
 
 
