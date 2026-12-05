@@ -1,0 +1,13 @@
+{
+  "seed": 0,
+  "splits": [
+    "train",
+    "test"
+  ],
+  "limit": null,
+  "conditions": 1578,
+  "tone_curve": "inverse smoothstep",
+  "demosaic": "bilinear",
+  "mask_threshold": 128,
+  "compare": 200
+}
