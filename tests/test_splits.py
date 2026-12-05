@@ -111,7 +111,7 @@ def test_committed_list_is_well_formed(path):
     json.loads(path.read_text(encoding="utf-8"))
     ids = [e["id"] for entries in document["splits"].values() for e in entries]
     assert len(ids) == len(set(ids)), "同一張影像出現在兩個 split"
-    assert not set(ids) & set(document["excluded"]["guard"])
+    assert not set(ids) & set().union(*document["excluded"].values())
     owner: dict[str, str] = {}
     for name, entries in document["splits"].items():
         assert entries
@@ -121,3 +121,25 @@ def test_committed_list_is_well_formed(path):
             for relative, digest in entry["files"].items():
                 assert not relative.startswith("/") and ":" not in relative and ".." not in relative
                 assert re.fullmatch(r"[0-9a-f]{64}", digest)
+
+
+def test_committed_lod_list_follows_its_rules():
+    document = lists.load(SPLITS_DIR / "lod.json")
+    split_of = {int(e["id"]): name for name, entries in document["splits"].items() for e in entries}
+    # The whole release is used: 2230 short exposures with even numbers, none excluded.
+    assert sorted(split_of) == list(range(2, 4461, 2))
+    assert document["excluded"] == {}
+    # Same sizes as the split used by RAW-Adapter and later LOD papers; val comes out of the 1800.
+    assert {name: len(entries) for name, entries in document["splits"].items()} == {
+        "train": 1600,
+        "val": 200,
+        "test": 430,
+    }
+    assert document["rules"]["tune_split"] == "val"
+    groups: dict[str, list[int]] = {}
+    for entries in document["splits"].values():
+        for entry in entries:
+            groups.setdefault(entry["group"], []).append(int(entry["id"]))
+            stems = {path.rsplit("/", 1)[1].split(".")[0] for path in entry["files"]}
+            assert stems == {entry["id"]} and len(entry["files"]) == 3
+    assert all(len(ids) == 10 for ids in groups.values())

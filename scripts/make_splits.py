@@ -20,15 +20,15 @@ import numpy as np
 
 from rmvaes.datasets import manifest as lists
 from rmvaes.datasets.layout import IMAGE_SETS, LOD_RAW_DARK_ANNOTATIONS
-from rmvaes.datasets.splits import assign_blocks, chunk, guard_frames
+from rmvaes.datasets.splits import assign_blocks, chunk
 from rmvaes.experiment.environment import file_sha256
 from rmvaes.paths import REPO_ROOT, SPLITS_DIR
 
 CACHE_DIR = REPO_ROOT / ".cache" / "dataset-index"
 
-LOD_BLOCK = 25
-LOD_RATIOS = {"train": 0.7, "val": 0.1, "test": 0.2}
-LOD_GUARD = 5
+LOD_BLOCK = 10
+# Train + val = 1800 and test = 430, the sizes RAW-Adapter and later LOD papers use.
+LOD_SIZES = {"train": 1600, "val": 200, "test": 430}
 SEED = 0
 
 
@@ -105,16 +105,17 @@ def build_lod(data_root: Path) -> dict[str, Any]:
     for number in sorted(raw):
         tree = ET.parse(data_root / LOD_RAW_DARK_ANNOTATIONS / f"{number}.xml")
         labels[number] = [str(item.findtext("name")) for item in tree.getroot().findall("object")]
+    total = sum(LOD_SIZES.values())
+    if len(raw) != total or total % LOD_BLOCK:
+        raise ValueError(f"LOD 應有 {total} 張且能整除成 {LOD_BLOCK} 張一塊，實際 {len(raw)} 張")
     blocks = chunk(list(raw), LOD_BLOCK)
-    assignment, deviation = assign_blocks(blocks, labels, LOD_RATIOS, SEED)
+    ratios = {name: size / total for name, size in LOD_SIZES.items()}
+    assignment, deviation = assign_blocks(blocks, labels, ratios, SEED)
     split_of = {number: assignment[i] for i, block in enumerate(blocks) for number in block}
     group_of = {number: f"block-{i:03d}" for i, block in enumerate(blocks) for number in block}
-    near = guard_frames(split_of, "test", LOD_GUARD)
 
-    splits: dict[str, list[dict[str, Any]]] = {name: [] for name in LOD_RATIOS}
+    splits: dict[str, list[dict[str, Any]]] = {name: [] for name in LOD_SIZES}
     for number in sorted(raw):
-        if number in near:
-            continue
         label = f"{LOD_RAW_DARK_ANNOTATIONS}/{number}.xml"
         splits[split_of[number]].append(
             {
@@ -128,16 +129,20 @@ def build_lod(data_root: Path) -> dict[str, Any]:
                 },
             }
         )
+    final = split_class_deviation(splits, labels)
+    if abs(final - deviation) > 1e-9:
+        raise ValueError(f"切分評分不一致：{deviation} 與 {final}")
     rules = {
         "tune_split": "val",
-        "assignment": f"blocks of {LOD_BLOCK} consecutive frames, ratios {LOD_RATIOS}, class-balanced",
-        "worst_class_deviation_before_guard": round(deviation, 4),
-        "worst_class_deviation_after_guard": round(split_class_deviation(splits, labels), 4),
-        "guard": f"train/val frames within {LOD_GUARD} positions of a test frame are excluded",
+        "assignment": (
+            f"blocks of {LOD_BLOCK} consecutive frames, sizes {LOD_SIZES} "
+            "(train + val = 1800, test = 430 as in RAW-Adapter), class-balanced, no frame excluded"
+        ),
+        "worst_class_deviation": round(final, 4),
         "group": "the block; the unit for block bootstrap",
         "seed": SEED,
     }
-    return {"dataset": "lod", "rules": rules, "splits": splits, "excluded": {"guard": [str(n) for n in sorted(near)]}}
+    return {"dataset": "lod", "rules": rules, "splits": splits, "excluded": {}}
 
 
 def main() -> None:
@@ -151,13 +156,14 @@ def main() -> None:
             print(message)
         print(f"共 {len(problems)} 個問題" if problems else "全部相符")
         sys.exit(1 if problems else 0)
+    if target.exists():
+        sys.exit(f"{target} 已存在。清單定案後不重切（CLAUDE.md 規則 7）")
     document = build_lod(data_root)
     SPLITS_DIR.mkdir(parents=True, exist_ok=True)
     target.write_text(lists.dumps(document), encoding="utf-8", newline="\n")
     for name, entries in document["splits"].items():
         by_condition = dict(sorted(Counter(e["condition"] for e in entries).items()))
         print(f"{name}: {len(entries)} 張 {by_condition}")
-    print(f"排除（guard）: {len(document['excluded']['guard'])} 張")
     print(f"已寫入 {target}\nSHA-256 {file_sha256(target)}")
 
 

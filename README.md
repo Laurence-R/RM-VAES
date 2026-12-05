@@ -230,7 +230,7 @@ uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-c
 - **評估**：`rmvaes.eval.detection` 負責跑 YOLO 與讀 YOLO 標註；`rmvaes.eval.metrics.score_detector()` 算 mAP50、mAP50-95、P、R、F1。
 - **對照方法**：`rmvaes.methods`（linear、reinhard、clahe、l-r）；`rmvaes.baselines.sci_pp`（需要 `third_party/SCI` submodule）。ZeroDCE++ 待加入。
 
-實驗用哪些影像寫在 `data/splits/lod.json`（LOD 要重新切分，清單還沒產生）。下載資料集後（`<資料根目錄>/LOD/`，結構見 `rmvaes/datasets/layout.py`），用下面的指令確認手上的檔案和清單相同：
+實驗用哪些影像寫在 `data/splits/lod.json`（train 1,600 / val 200 / test 430，和 RAW-Adapter 等 LOD 論文同樣是 1,800 / 430）。下載資料集後（`<資料根目錄>/LOD/`，結構見 `rmvaes/datasets/layout.py`），用下面的指令確認手上的檔案和清單相同：
 
 ```bash
 uv run python scripts/make_splits.py verify --data-root <資料根目錄>
