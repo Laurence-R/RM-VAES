@@ -27,6 +27,11 @@ NOISE_CLIP_SIGMA = 4.0
 NOISE_MIN_COUNT = 2000
 """Fewest residuals a bin needs to enter the fit."""
 
+DENOISE_RADIUS = 3
+"""Guided-filter window radius of the denoiser."""
+DENOISE_EPS = 2.0
+"""Guided-filter regularization, in units of the stabilized noise variance."""
+
 HBD_CLAHE_BINS = 4096
 """Histogram bins of the high-bit-depth CLAHE, spread evenly along its axis."""
 HBD_CLAHE_AXIS = "bt709"
