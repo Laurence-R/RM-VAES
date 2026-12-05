@@ -73,7 +73,7 @@ def test_apply_matrix_matches_einsum_per_pixel():
     assert np.allclose(y[0, :, 10, 20].numpy(), m @ pixel, atol=1e-6)
 
 
-@pytest.mark.parametrize("method", ["chroma", "mhc", "bilinear"])
+@pytest.mark.parametrize("method", ["directional", "chroma", "mhc", "bilinear"])
 def test_demosaic_keeps_samples_and_flat_images(method):
     x = _photo(seed=1, texture=0.0)
     rgb = demosaic(mosaic(x), method)
@@ -85,15 +85,20 @@ def test_demosaic_keeps_samples_and_flat_images(method):
     assert (rgb - x).abs().max() < 0.03
 
 
-def test_chroma_demosaic_correlates_the_channels_noise():
-    """Red and blue noise ride on green's, as after LibRaw's AHD."""
+def test_demosaic_correlates_the_channels_noise_like_ahd():
+    """Red and blue noise ride on green's, as after LibRaw's AHD.
+
+    Choosing a direction per pixel, as AHD does, keeps red and blue less
+    correlated with each other than with green; LOD's real noise shows the same
+    in camera space (#52).
+    """
     g = torch.Generator().manual_seed(0)
     noise = 0.01 * torch.randn(1, 1, 200, 200, generator=g, dtype=torch.float64)
-    for method, low in (("chroma", 0.5), ("bilinear", -1.0)):
-        rgb = demosaic(noise, method)[0].flatten(1)
-        corr = torch.corrcoef(rgb)
-        assert corr[0, 1] > low and corr[1, 2] > low
-    assert torch.corrcoef(demosaic(noise, "bilinear")[0].flatten(1))[0, 1].abs() < 0.2
+    corr = {m: torch.corrcoef(demosaic(noise, m)[0].flatten(1)) for m in ("directional", "chroma", "bilinear")}
+    for method in ("directional", "chroma"):
+        assert corr[method][0, 1] > 0.5 and corr[method][1, 2] > 0.5
+    assert corr["directional"][0, 2] < 0.45 < corr["chroma"][0, 2]
+    assert corr["bilinear"][0, 1].abs() < 0.2
     with pytest.raises(ValueError):
         demosaic(noise, "ahd")
 

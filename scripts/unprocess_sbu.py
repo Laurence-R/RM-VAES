@@ -34,7 +34,7 @@ from rmvaes.encoding import decode, encode
 from rmvaes.experiment import start_run
 from rmvaes.noise import estimate_image_noise
 from rmvaes.paths import SPLITS_DIR
-from rmvaes.unprocess import Conditions, to_uint16, unprocess
+from rmvaes.unprocess import DEMOSAIC, Conditions, to_uint16, unprocess
 
 CHANNELS = ("R", "G", "B")
 MASK_THRESHOLD = 128
@@ -198,7 +198,7 @@ def main() -> None:
         "limit": args.limit,
         "conditions": len(conditions),
         "tone_curve": "inverse smoothstep",
-        "demosaic": "bilinear",
+        "demosaic": DEMOSAIC,
         "mask_threshold": MASK_THRESHOLD,
         "compare": args.compare,
     }

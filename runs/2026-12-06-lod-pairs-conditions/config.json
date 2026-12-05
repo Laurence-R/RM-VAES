@@ -1,0 +1,29 @@
+{
+  "command": "conditions",
+  "split": "train",
+  "pairs": 1600,
+  "limit": null,
+  "check": {
+    "min_correlation": 0.98,
+    "green_ratio": [
+      0.85,
+      1.15
+    ],
+    "min_valid": 0.3,
+    "motion_factor": 6.0
+  },
+  "white_balance": {
+    "block": 16,
+    "neutral": 0.3,
+    "clipped": 0.1,
+    "min_blocks": 30,
+    "missing": "borrowed from a random measured pair, seed 0"
+  },
+  "demosaic": "directional",
+  "downscale": 5.6,
+  "noise": {
+    "window": 9,
+    "bins": 16,
+    "clip_sigma": 4.0
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "2026-12-06-lod-pairs-denoise",
+  "experiment": "pairs",
+  "status": "finished",
+  "started_at": "2026-12-06T02:06:30+08:00",
+  "finished_at": "2026-12-06T02:17:36+08:00",
+  "duration_s": 666.0,
+  "argv": [
+    "scripts/lod_pairs.py",
+    "denoise",
+    "--data-root",
+    "D:/datasets",
+    "--workers",
+    "3",
+    "--limit",
+    "200",
+    "--bm3d",
+    "12"
+  ],
+  "tags": {},
+  "error": null
+}

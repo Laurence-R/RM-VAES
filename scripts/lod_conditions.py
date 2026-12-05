@@ -31,7 +31,7 @@ from rmvaes.datasets.layout import IMAGE_SETS
 from rmvaes.encoding import decode
 from rmvaes.experiment import start_run
 from rmvaes.paths import SPLITS_DIR
-from rmvaes.unprocess import CALIBRATION_RADIUS, SATURATED, measure_conditions
+from rmvaes.unprocess import CALIBRATION_RADIUS, DEMOSAIC, SATURATED, measure_conditions
 
 FIELDS = ("id", "wb_R", "wb_G", "wb_B", "brightness", "a", "b")
 
@@ -109,6 +109,7 @@ def main() -> None:
         "camera": "Canon EOS 5D Mark IV",
         "cam_xyz": list(config.LOD_CAM_XYZ),
         "saturated": SATURATED,
+        "demosaic": DEMOSAIC,
         "calibration_radius": CALIBRATION_RADIUS,
         "denoise": {"radius": config.DENOISE_RADIUS, "eps": config.DENOISE_EPS},
         "noise": {"window": config.NOISE_WINDOW, "bins": config.NOISE_BINS, "clip_sigma": config.NOISE_CLIP_SIGMA},
