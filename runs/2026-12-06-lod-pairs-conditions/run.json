@@ -1,0 +1,18 @@
+{
+  "name": "2026-12-06-lod-pairs-conditions",
+  "experiment": "pairs",
+  "status": "finished",
+  "started_at": "2026-12-06T01:38:41+08:00",
+  "finished_at": "2026-12-06T02:05:56+08:00",
+  "duration_s": 1635.6,
+  "argv": [
+    "scripts/lod_pairs.py",
+    "conditions",
+    "--data-root",
+    "D:/datasets",
+    "--workers",
+    "3"
+  ],
+  "tags": {},
+  "error": null
+}
