@@ -120,9 +120,18 @@ def check_pair(dark: np.ndarray, normal: np.ndarray) -> tuple[PairCheck, np.ndar
 
 
 def _binned(channel: np.ndarray, edges: np.ndarray, index: np.ndarray, valid: np.ndarray) -> np.ndarray:
-    """Sigma-clipped variance of a channel's box residual in each bin."""
+    """Sigma-clipped variance of a channel's box residual in each bin; NaN for bins under ``NOISE_MIN_COUNT``.
+
+    Bins can be empty: in a dark frame a tenth of the red channel can be exactly
+    0, which makes several quantile edges coincide.
+    """
     residual = box_residual(channel, NOISE_WINDOW)[1][valid]
-    return np.array([clipped_variance(residual[index == k], NOISE_CLIP_SIGMA) for k in range(len(edges) - 1)])
+    out = np.full(len(edges) - 1, np.nan)
+    for k in range(len(edges) - 1):
+        inside = residual[index == k]
+        if inside.size >= NOISE_MIN_COUNT:
+            out[k] = clipped_variance(inside, NOISE_CLIP_SIGMA)
+    return out
 
 
 def level_bins(level: np.ndarray, valid: np.ndarray, bins: int = NOISE_BINS) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -347,19 +356,29 @@ def simulated_noise_ratio(
         device: Where to simulate.
 
     Returns:
-        ratio: Count-weighted variance, simulated over real, ``(3,)``.
+        ratio: Count-weighted variance, simulated over real, ``(2, 3)``: row 0
+        over all bins, row 1 over the bins above the median level. The normal
+        frame was clipped at 0 too, so where a channel's true value is below 0
+        it stands in with 0, and the simulated noise there survives clipping
+        more than the real one did; the upper bins are free of that.
+        :func:`rmvaes.unprocess.unprocess` keeps negative values until the
+        noise is added, so synthetic images do not share the problem.
     """
     normal = np.asarray(normal, dtype=np.float64)
     x = torch.from_numpy(np.ascontiguousarray(normal, dtype=np.float32)).permute(2, 0, 1)[None].to(device)
     generator = torch.Generator(device=device).manual_seed(seed)
     simulated = sensor_noise(x, torch.tensor([a], device=device), torch.tensor([0.0], device=device), generator)
     added = simulated[0].permute(1, 2, 0).double().cpu().numpy() - normal
-    ratio = np.empty(3)
+    ratio = np.full((2, 3), np.nan)
     for c in range(3):
         level = cv2.blur(normal[..., c], (NOISE_WINDOW, NOISE_WINDOW), borderType=cv2.BORDER_REFLECT)
         edges, index, means = level_bins(level, valid)
         counts = np.array([np.sum(index == k) for k in range(len(edges) - 1)])
-        used = np.isin(means, noise[c].dark.means) & (counts >= NOISE_MIN_COUNT)
-        real = np.interp(means[used], noise[c].dark.means, noise[c].dark.variances)
-        ratio[c] = np.sum(counts[used] * _binned(added[..., c], edges, index, valid)[used]) / np.sum(counts[used] * real)
+        simulated_variance = _binned(added[..., c], edges, index, valid)
+        used = np.isin(means, noise[c].dark.means) & (counts >= NOISE_MIN_COUNT) & np.isfinite(simulated_variance)
+        real = np.interp(means, noise[c].dark.means, noise[c].dark.variances)
+        upper = used & (means > np.median(level[valid]))
+        for row, chosen in enumerate((used, upper)):
+            if chosen.any():
+                ratio[row, c] = np.sum(counts[chosen] * simulated_variance[chosen]) / np.sum(counts[chosen] * real[chosen])
     return ratio

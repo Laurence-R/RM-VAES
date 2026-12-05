@@ -54,6 +54,16 @@ def test_pair_noise_separates_noise_from_texture():
         assert np.median(channel.texture) > 0
 
 
+def test_pair_noise_survives_a_channel_that_is_often_zero():
+    """In dark LOD frames a tenth of the red channel is exactly 0, so quantile bins collapse."""
+    clean = _scene()
+    clean[:, :120, 0] = 0.0
+    dark, normal = _noisy(clean, 0.002, 1), _noisy(clean, 0.0003, 2)
+    _, valid = pairs.check_pair(dark, normal)
+    noise = pairs.pair_noise(dark, normal, valid)
+    assert noise[0].dark.a == pytest.approx(0.002, rel=0.15)
+
+
 def test_bayer_slope_recovers_the_simulated_sensor():
     """A dark frame made by the sensor model gives back its slope, and the simulation then matches in every channel."""
     normal = _scene(seed=3)
@@ -65,7 +75,8 @@ def test_bayer_slope_recovers_the_simulated_sensor():
     noise = pairs.pair_noise(dark, normal, valid)
     a = pairs.bayer_slope(normal, valid, noise[1].dark)
     assert a == pytest.approx(a_true, rel=0.05)
-    assert pairs.simulated_noise_ratio(normal, valid, noise, a, seed=1) == pytest.approx([1, 1, 1], rel=0.1)
+    ratio = pairs.simulated_noise_ratio(normal, valid, noise, a, seed=1)
+    assert ratio.shape == (2, 3) and ratio.ravel() == pytest.approx([1] * 6, rel=0.1)
 
 
 def test_camera_white_balance_undoes_unprocess():

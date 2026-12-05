@@ -173,7 +173,7 @@ def measure_pair(entry: dict[str, Any], data_root: Path, device: str) -> dict[st
         wb = pairs.camera_white_balance(normal, jpeg)
         for c, name in enumerate(CHANNELS):
             row |= {f"pair_a_{name}": noise[c].dark.a, f"pair_b_{name}": noise[c].dark.b,
-                    f"single_a_{name}": single[c].a, f"sim_ratio_{name}": ratio[c]}
+                    f"single_a_{name}": single[c].a, f"sim_ratio_{name}": ratio[0, c], f"sim_ratio_upper_{name}": ratio[1, c]}
         row |= {"a": a, "brightness": float(luminance_median(torch.from_numpy(normal).permute(2, 0, 1)[None]).item())}
         if wb is None:
             return row | {"wb_measured": False}
@@ -245,6 +245,7 @@ def run_conditions(args: argparse.Namespace, entries: list[dict[str, Any]], spli
             overall |= quantiles(column(f"pair_a_{name}"), f"pair_a_{name}")
             overall |= quantiles(column(f"single_a_{name}") / column(f"pair_a_{name}"), f"single_over_pair_{name}")
             overall |= quantiles(column(f"sim_ratio_{name}"), f"sim_ratio_{name}")
+            overall |= quantiles(column(f"sim_ratio_upper_{name}"), f"sim_ratio_upper_{name}")
         for name in ("smooth", "srgb"):
             for q in QUANTILES:
                 values = column(f"{name}_q{q}", measured)
@@ -258,7 +259,8 @@ def run_conditions(args: argparse.Namespace, entries: list[dict[str, Any]], spli
         for name in CHANNELS:
             print(f"{name}：配對量到的 a 中位數 {overall[f'pair_a_{name}_p50']:.4g}，"
                   f"單張估計 ÷ 配對 中位數 {overall[f'single_over_pair_{name}_p50']:.2f}，"
-                  f"模擬 ÷ 真實 雜訊 中位數 {overall[f'sim_ratio_{name}_p50']:.2f}")
+                  f"模擬 ÷ 真實 雜訊 中位數 {overall[f'sim_ratio_{name}_p50']:.2f}"
+                  f"（只看亮度高於中位數的部分 {overall[f'sim_ratio_upper_{name}_p50']:.2f}）")
         print("白平衡 R / B 中位數 {:.3f} / {:.3f}，Bayer a 中位數 {:.4g}，亮度中位數 {:.4g}".format(
             overall["wb_R_p50"], overall["wb_B_p50"], overall["a_p50"], overall["brightness_p50"]))
         print("色調曲線（逆向 JPEG − RAW，編碼亮度，中位數）smoothstep：" + "、".join(
