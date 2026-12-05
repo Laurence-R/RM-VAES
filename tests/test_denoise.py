@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from rmvaes.denoise import D_FLOOR, box_mean, denoise, gat, gat_inverse, guided_filter, noise_params
+from rmvaes.denoise import D_FLOOR, box_mean, denoise, denoise_image, gat, gat_inverse, guided_filter, noise_params
 from rmvaes.noise import NoiseFit
 
 
@@ -195,3 +195,16 @@ def test_cpu_and_gpu_agree():
     cpu = denoise(noisy, a, b)
     gpu = denoise(noisy.cuda(), a.cuda(), b.cuda()).cpu()
     assert (gpu - cpu).abs().max().item() < 1e-5
+
+
+def test_denoise_image_estimates_the_noise_and_reduces_it():
+    rng = np.random.default_rng(0)
+    yy, xx = np.meshgrid(np.linspace(0, 1, 300), np.linspace(0, 1, 400), indexing="ij")
+    clean = np.stack([0.05 + 0.2 * xx, 0.1 + 0.3 * yy, 0.05 + 0.2 * xx * yy], axis=-1)
+    noisy = np.clip(clean + np.sqrt(0.002 * clean) * rng.standard_normal(clean.shape), 0, 1)
+    out = denoise_image(noisy)
+    assert out.shape == (1, 3, 300, 400) and out.dtype == torch.float32
+    restored = out[0].permute(1, 2, 0).double().numpy()
+    assert np.abs(restored - clean).mean() < 0.5 * np.abs(noisy - clean).mean()
+    with pytest.raises(ValueError):
+        denoise_image(noisy[:20, :20])
