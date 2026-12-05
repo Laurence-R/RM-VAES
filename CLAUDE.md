@@ -41,7 +41,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/methods.py` | 共用 RM-VAES 算子的對照方法：`linear`、`reinhard`、`clahe`、`l-r` |
 | `rmvaes/baselines/` | 外部對照方法，目前有 `sci_pp.py`（SCI++）；ZeroDCE++ 待加入 |
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
-| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py` |
+| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py` |
 
 管線實作上要知道的事：
 
@@ -50,6 +50,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 - **管線對輸入曝光敏感。** CLAHE（256 格直方圖）與遮罩分支（先 min-max）的結果取決於輸入在 `[0, 1]` 裡怎麼分布；輸入太暗時 CLAHE 輸出會變成常數。LOD 的 16-bit RAW 除以 65535 分布得夠開。
 - **LOD 的 `RAW_dark` 不是線性的。** 官方轉檔乘了每張不同的曝光比，再套 LibRaw 預設的 BT.709 曲線。雜訊模型、降噪與逆向 ISP 都要先用 `rmvaes.encoding.decode()` 還原成線性值；舊管線直接把編碼值當線性用。
 - **LOD 是在感測器解析度（6720×4480）轉檔後，才用 `cv2.resize` 的雙線性縮成 1200×800。** 雜訊與截在 0 都發生在縮小前；模擬 LOD 雜訊時要照這個順序（`rmvaes.unprocess.sensor_noise`）。
+- **HBD 分割模型用 ultralytics-hbd 訓練。** 專案裝的 PyPI `ultralytics` 會把 16-bit 影像讀成 8-bit；`train_segmenter.py` 與 `check_segmenter_lod.py` 要用 `PYTHONPATH=D:/AIProject/ultralytics`（fork 的位置）放到前面。Windows 上 DataLoader 每個 worker 約占 2 GB 認可記憶體，訓練預設 1 個 worker，否則會超過認可上限（錯誤 1455，表面上是 cuDNN 錯誤）。
 - `linear_tm_gpu`、`reinhard_tm_gpu` 對齊 OpenCV，差別只在 Reinhard 的亮度權重用正確的 RGB 順序；`tests/test_tonemap.py` 鎖住等價性。
 
 ## 實驗紀錄（`rmvaes/experiment/`）

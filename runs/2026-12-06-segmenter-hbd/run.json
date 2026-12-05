@@ -1,0 +1,15 @@
+{
+  "name": "2026-12-06-segmenter-hbd",
+  "experiment": "segmenter",
+  "status": "finished",
+  "started_at": "2026-12-06T03:29:10+08:00",
+  "finished_at": "2026-12-06T06:02:13+08:00",
+  "duration_s": 9182.7,
+  "argv": [
+    "scripts/train_segmenter.py",
+    "--data",
+    "D:/datasets/SBU-LOD-seg/data.yaml"
+  ],
+  "tags": {},
+  "error": null
+}
