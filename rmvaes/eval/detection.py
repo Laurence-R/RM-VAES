@@ -12,19 +12,10 @@ COCO_TO_LOD = {
 }
 
 LOD_CLASSES = ("bicycle", "bottle", "bus", "car", "chair", "diningtable", "motorbike", "tvmonitor")
-"""The eight LOD classes; all are scored in experiment A."""
+"""The eight LOD classes."""
 
 COCO_FOR_LOD = {name: name for name in ("bicycle", "bottle", "bus", "car", "chair")} | COCO_TO_LOD
 """COCO class name to LOD class for every LOD class. Other COCO classes are not scored."""
-
-ROD_CLASSES = ("Car", "Pedestrian", "Truck", "Tram")
-"""Scored ROD classes. ROD's ``Tram`` boxes are buses (checked on the tuning frames)."""
-
-ROD_IGNORED = ("Cyclist",)
-"""ROD classes with no COCO counterpart; their boxes become ignore regions for every class."""
-
-COCO_FOR_ROD = {"car": "Car", "person": "Pedestrian", "truck": "Truck", "bus": "Tram"}
-"""COCO class name to scored ROD class. Other COCO classes are not scored."""
 
 
 def map_class_name(name: str) -> str:

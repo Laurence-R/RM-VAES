@@ -20,7 +20,6 @@ import sys
 import numpy as np
 import torch
 
-from rmvaes.datasets.rod import list_rod_files, load_rod_frame
 from rmvaes.io import load_hdr_image
 from rmvaes.paths import REPO_ROOT
 from rmvaes.pipeline import process_batch
@@ -60,11 +59,6 @@ def collect(image_count: int) -> dict[str, np.ndarray]:
         out["preview_clahe"], out["preview_mask"] = shown.clahe, shown.mask
         out["linear"] = linear_tm_gpu(hdrs[0])
         out["reinhard"] = reinhard_tm_gpu(hdrs[0], gamma=2.2, intensity=0.5, color_adapt=0.3)
-        rod_paths, _problems = list_rod_files(REPO_ROOT / "rod_images")
-        if rod_paths:
-            rod_hdr, _scale = load_rod_frame(rod_paths[0])
-            out["rod_hdr"] = rod_hdr
-            out["rod_fused"] = process_batch(rod_hdr.unsqueeze(0).to(device), model).fused
     return {name: tensor.detach().float().cpu().numpy() for name, tensor in out.items()}
 
 

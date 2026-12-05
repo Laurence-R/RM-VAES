@@ -1,6 +1,6 @@
 """Tell which frames show the same scene, using small grayscale thumbnails.
 
-Neither ROD nor LOD ships timestamps or sequence ids, so scene groups have to
+LOD ships no timestamps or sequence ids, so scene groups have to
 come from the images themselves. These are pure functions over arrays.
 """
 
@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 THUMBNAIL_SHAPE = (58, 90)
-"""``(rows, cols)`` of a thumbnail: a ROD frame (1856 x 2880) divided by 32."""
+"""``(rows, cols)`` of a thumbnail."""
 
 
 def block_mean(image: np.ndarray, shape: tuple[int, int] = THUMBNAIL_SHAPE) -> np.ndarray:

@@ -1,10 +1,9 @@
-"""Read every ROD and LOD image once: SHA-256 plus a small thumbnail.
+"""Read every LOD image once: SHA-256 plus a small thumbnail.
 
-The cache feeds scene grouping and the dataset lists. It is safe to stop and
-run again; finished files are skipped. ROD is about 320 GB, so expect roughly
-half an hour or more on a hard disk.
+The cache feeds scene grouping and the dataset list. It is safe to stop and
+run again; finished files are skipped.
 
-    uv run python scripts/index_datasets.py --data-root E:/datasets
+    uv run python scripts/index_datasets.py --data-root D:/datasets
 """
 
 from __future__ import annotations
@@ -21,7 +20,6 @@ import cv2
 import numpy as np
 
 from rmvaes.datasets.layout import IMAGE_SETS
-from rmvaes.datasets.rod import RAW_BYTES, RAW_HEIGHT, RAW_WIDTH
 from rmvaes.datasets.scenes import block_mean
 from rmvaes.paths import REPO_ROOT
 
@@ -36,7 +34,7 @@ def parse_args() -> argparse.Namespace:
         args: Parsed arguments.
     """
     parser = argparse.ArgumentParser(description="建立資料集索引：每個檔案的 SHA-256 與縮圖")
-    parser.add_argument("--data-root", required=True, help="含 ROD/ 與 LOD/ 的資料夾")
+    parser.add_argument("--data-root", required=True, help="含 LOD/ 的資料夾")
     parser.add_argument("--sets", nargs="*", default=list(IMAGE_SETS), choices=list(IMAGE_SETS))
     return parser.parse_args()
 
@@ -58,7 +56,7 @@ def thumbnail_of(data: bytes, kind: str) -> np.ndarray:
 
     Args:
         data: File content.
-        kind: ``rod-raw`` or ``image``.
+        kind: ``image``; the only decoder.
 
     Returns:
         thumbnail: Float32 grayscale thumbnail.
@@ -66,12 +64,8 @@ def thumbnail_of(data: bytes, kind: str) -> np.ndarray:
     Raises:
         ValueError: The file cannot be decoded or has the wrong size.
     """
-    if kind == "rod-raw":
-        if len(data) != RAW_BYTES:
-            raise ValueError(f"ROD RAW 大小不符：{len(data)} bytes")
-        raw = np.frombuffer(data, dtype=np.uint8)
-        mosaic = raw[0::3].astype(np.uint32) | (raw[1::3].astype(np.uint32) << 8) | (raw[2::3].astype(np.uint32) << 16)
-        return block_mean(mosaic.reshape(RAW_HEIGHT, RAW_WIDTH))
+    if kind != "image":
+        raise ValueError(f"未知的解碼方式：{kind}")
     image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
     if image is None:
         raise ValueError("無法解碼影像")

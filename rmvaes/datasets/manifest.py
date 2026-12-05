@@ -54,45 +54,6 @@ def load(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-ALL_BUT_VAL = "all-but-val"
-"""LOD only: every frame not used for tuning, including the frames excluded as guard."""
-
-
-def select(directory: Path, dataset: str, split: str) -> tuple[list[dict[str, Any]], dict[str, Path]]:
-    """Pick the frames of one evaluation set.
-
-    ``all-but-val`` on LOD is train, test, and the guard frames of
-    ``lod-guard.json``, in frame-number order. Experiment A trains nothing, so
-    none of them was used to choose settings.
-
-    Args:
-        directory: Folder holding the lists.
-        dataset: ``rod`` or ``lod``.
-        split: A split of the list, or ``all-but-val`` for LOD.
-
-    Returns:
-        entries: Frames to evaluate.
-        files: Record label to the list files the frames came from.
-
-    Raises:
-        KeyError: ``split`` is not in the list.
-        ValueError: ``all-but-val`` was asked for another dataset, or the lists overlap.
-    """
-    path = directory / f"{dataset}.json"
-    files = {"split_list": path}
-    splits = load(path)["splits"]
-    if split != ALL_BUT_VAL:
-        return splits[split], files
-    if dataset != "lod":
-        raise ValueError(f"{ALL_BUT_VAL} 只用於 LOD")
-    files["guard_list"] = directory / "lod-guard.json"
-    entries = splits["train"] + splits["test"] + load(files["guard_list"])["splits"]["guard"]
-    ids = [entry["id"] for entry in entries]
-    if len(set(ids)) != len(ids) or set(ids) & {entry["id"] for entry in splits["val"]}:
-        raise ValueError("清單之間有重複的影像")
-    return sorted(entries, key=lambda entry: int(entry["id"])), files
-
-
 def verify(manifest: Mapping[str, Any], data_root: Path, split: str | None = None) -> list[str]:
     """Check that the files on disk are the ones the list was built from.
 
