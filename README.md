@@ -28,7 +28,7 @@ RM-VAES 全程在 32-bit 浮點數域處理 HDR。暗部遮罩與全圖 CLAHE �
 
 1. **載入。** 讀入 16-bit HDR，轉成 float32。本儲存庫把 `uint16` 除以 65535，得到 `[0, 1]`。
 
-   輸入需要在 `[0, 1]` 裡分布得夠開：CLAHE 與暗區遮罩的結果會隨曝光改變。LOD 的 16-bit RAW 直接除以 65535 即可；ROD 這類 24-bit 資料要先做白點正規化（依百分位數決定白點、截掉更亮的值，相當於自動曝光），否則暗畫面的內容可能完全消失。這一步是本儲存庫後續實驗補充的前處理；論文的偵測實驗只用 LOD，沒有描述它。
+   輸入需要在 `[0, 1]` 裡分布得夠開：CLAHE 與暗區遮罩的結果會隨曝光改變。LOD 的 16-bit RAW 直接除以 65535 即可。
 2. **Linear 色調映射。** 逐張、逐通道做 min-max，得到 YOLO 能直接吃的 LDR。
 
    $$C_{LDR}(x)=\frac{C_{HDR}(x)-L_{min}}{L_{max}-L_{min}}$$
@@ -152,16 +152,16 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 │   ├── batch.py             #   整個資料夾分批處理
 │   ├── benchmark.py         #   CUDA Event 計時與延遲圖
 │   ├── datasets/            #   資料集讀取
-│   │   ├── rod.py           #     ROD 無檔頭 24-bit RAW 解碼
-│   │   ├── lod.py           #     LOD ldr-dark / raw-dark 依編號配對
-│   │   ├── layout.py        #     原始資料集的資料夾結構
+│   │   ├── lod.py           #     LOD ldr-dark / raw-dark 依編號配對、讀 VOC 標註
+│   │   ├── layout.py        #     LOD 的資料夾結構
 │   │   ├── scenes.py        #     比較畫面用的縮圖
 │   │   ├── splits.py        #     切分規則（連續編號區塊、guard）
 │   │   └── manifest.py      #     清單讀寫與 SHA-256 驗證
 │   ├── eval/                #   偵測評估
 │   │   ├── metrics.py       #     IoU、AP（101 點）、mAP50 / mAP50-95、P / R / F1
 │   │   └── detection.py     #     YOLO 推論、讀 YOLO 標註、COCO → LOD 類別對應
-│   ├── baselines/           #   對照方法
+│   ├── methods.py           #   共用 RM-VAES 算子的對照方法（linear、reinhard、clahe、l-r）
+│   ├── baselines/           #   外部對照方法
 │   │   └── sci_pp.py        #     SCI++（TPAMI 2025），載入 third_party/SCI
 │   └── experiment/          #   實驗紀錄：每個 run 一個 runs/ 資料夾
 ├── scripts/                 # 命令列入口
@@ -181,15 +181,12 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 └── pyproject.toml
 ```
 
-資料夾 `input-images/`、`input-videos/`、`lod_images/`、`rod_images/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。資料集不在 repo 裡，換電腦時自行放回這些資料夾；每個 run 的成績（`runs/<日期>-<名稱>/` 裡的 `run.json`、`config.json`、`metrics.json`、`git.json`、`environment.json`）會進版控，權重與預測結果不會。
+資料夾 `input-images/`、`input-videos/`、`lod_images/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。資料集不在 repo 裡，換電腦時自行放回這些資料夾；每個 run 的成績（`runs/<日期>-<名稱>/` 裡的 `run.json`、`config.json`、`metrics.json`、`git.json`、`environment.json`）會進版控，權重與預測結果不會。
 
 | 權重 | 用途 |
 | --- | --- |
 | `weights/yolo26n-sem-dark.pt` | 暗部分割，執行管線時必備 |
 | `weights/yolo26n-sem-dark.engine` | `scripts/export_engine.py` 產生，推論時實際載入 |
-| `weights/detectors/rgb-dark.pt` | 論文 Baseline 的偵測器：暗光 LDR 上從頭訓練的 YOLO26n |
-| `weights/detectors/ours.pt` | 論文 RM-VAES (L-R) 的偵測器：L-R 輸出上從頭訓練的 YOLO26n |
-| `weights/yolo26l.pt` | ROD 用的 YOLO26l（COCO 預訓練），不是 LOD 微調權重。不進版控，ultralytics 會依名稱自動下載 |
 | `weights/yolo26n-sem.pt` | 微調分割模型時的預訓練起點，執行時不載入 |
 | `weights/yolo26n.pt` | YOLO26n 偵測權重，執行時不載入。不進版控，ultralytics 會依名稱自動下載 |
 | `third_party/SCI/TPAMI/weights/weights_1_3500.pt` | SCI++ 官方權重，隨 submodule 取得 |
@@ -230,17 +227,16 @@ uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-c
 ### 資料集與評估模組
 
 - **LOD**：`lod_images/` 需要成對的 `ldr-dark/`、`raw-dark/`，以及計算 mAP 用的 `labels/`、`data.yaml`。`rmvaes.datasets.lod.pair_folders()` 依檔名開頭的編號配對。
-- **ROD**：`rod_images/` 放無檔頭 RAW，單幀 2880×1856、RGGB、每像素 3 bytes，用 `rmvaes.datasets.rod.load_rod_frame()` 讀取。
 - **評估**：`rmvaes.eval.detection` 負責跑 YOLO 與讀 YOLO 標註；`rmvaes.eval.metrics.score_detector()` 算 mAP50、mAP50-95、P、R、F1。
-- **對照方法**：`rmvaes.baselines.sci_pp`（需要 `third_party/SCI` submodule）。
+- **對照方法**：`rmvaes.methods`（linear、reinhard、clahe、l-r）；`rmvaes.baselines.sci_pp`（需要 `third_party/SCI` submodule）。ZeroDCE++ 待加入。
 
-實驗用哪些影像寫在 `data/splits/`。下載資料集後（`<資料根目錄>/ROD/`、`<資料根目錄>/LOD/`，結構見 `rmvaes/datasets/layout.py`），用下面的指令確認手上的檔案和清單相同：
+實驗用哪些影像寫在 `data/splits/lod.json`（LOD 要重新切分，清單還沒產生）。下載資料集後（`<資料根目錄>/LOD/`，結構見 `rmvaes/datasets/layout.py`），用下面的指令確認手上的檔案和清單相同：
 
 ```bash
-uv run python scripts/make_splits.py verify --data-root <資料根目錄> --dataset rod   # 或 lod
+uv run python scripts/make_splits.py verify --data-root <資料根目錄>
 ```
 
-重現比較實驗的腳本還在建立中，進度見 [`docs/STATUS.md`](docs/STATUS.md) 的「下一步」。
+實驗正在重新規劃，進度見 [`docs/STATUS.md`](docs/STATUS.md) 的「下一步」。
 
 ## 開發
 

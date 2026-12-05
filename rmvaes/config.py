@@ -13,7 +13,3 @@ SEGMENTER_IMGSZ = 640
 SEGMENTER_STRIDE = 32
 CHUNK_SIZE = 32
 REALTIME_BUDGET_MS = 30.0
-
-# Not part of the paper pipeline: how experiments feed 24-bit ROD RAW into it.
-ROD_WHITE_PERCENTILE = 99.5
-"""Per-frame white point of ROD, shared by every method including the baseline."""

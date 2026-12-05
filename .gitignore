@@ -16,7 +16,6 @@ wheels/
 input-images/
 input-videos/
 lod_images/
-rod_images/
 
 # Pipeline outputs
 output-images-ours/

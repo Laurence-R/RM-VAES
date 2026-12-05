@@ -1,9 +1,8 @@
-"""The HDR-to-LDR methods compared in experiment A.
+"""HDR-to-LDR methods that share the RM-VAES operators.
 
 Every method takes the same HDR batch, ``(N, 3, H, W)`` float32 RGB in
 ``[0, 1]``, and returns an LDR batch of the same shape. ``baseline`` is not
-here because it does not start from the HDR input (LOD uses the camera's JPEG,
-ROD the simplified ISP in :mod:`rmvaes.baselines.isp`).
+here because it does not start from the HDR input (it is the camera's JPEG).
 
 | name       | what it does                                   | question it answers                  |
 | ---------- | ---------------------------------------------- | ------------------------------------ |
