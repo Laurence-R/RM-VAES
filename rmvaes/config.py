@@ -13,3 +13,16 @@ SEGMENTER_IMGSZ = 640
 SEGMENTER_STRIDE = 32
 CHUNK_SIZE = 32
 REALTIME_BUDGET_MS = 30.0
+
+# --- Input encoding and noise model (new HBD pipeline) ---
+
+LIBRAW_GAMMA = (1 / 2.222, 4.5)
+"""Power and toe slope of the curve LibRaw applies to LOD ``RAW_dark`` (rawpy's default gamma)."""
+NOISE_WINDOW = 9
+"""Box size whose mean is subtracted to leave the noise residual."""
+NOISE_BINS = 16
+"""Intensity bins of the variance-versus-mean curve."""
+NOISE_CLIP_SIGMA = 4.0
+"""Residuals beyond this many robust standard deviations are treated as edges, not noise."""
+NOISE_MIN_COUNT = 2000
+"""Fewest residuals a bin needs to enter the fit."""
