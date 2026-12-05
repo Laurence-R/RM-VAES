@@ -18,9 +18,16 @@ A white-balanced photo is mapped into the same space, following Brooks et al.
    to an RGGB Bayer pattern and add Poisson-Gaussian noise there: the sensor
    has one gain, so one ``a`` per image. Clip to ``[0, 1]``, as LOD clipped
    after subtracting the black level.
-5. Demosaic by colour-difference interpolation (LibRaw used AHD; both keep the
-   channels' noise correlated), apply ``rgb_cam``, clip to ``[0, 1]``,
+5. Demosaic like LibRaw's AHD (directional green, colour differences; see
+   :func:`demosaic`), apply ``rgb_cam``, clip to ``[0, 1]``,
    and shrink back with bilinear interpolation, as LOD's ``cv2.resize`` did.
+
+The tone curve and the white balance were checked against LOD's own camera
+JPEGs (``RGB_normal`` against ``RAW_normal``, #52): the smoothstep curve
+reproduces the RAW frames' luminance quantiles up to the 75th percentile within
+0.002 (encoded), while the sRGB curve alone misses by 0.02 to 0.08. Highlights
+clipped in an 8-bit JPEG cannot be recovered: the 99th percentile comes out
+about 0.1 low.
 
 The result is linear; :func:`rmvaes.encoding.encode_tensor` turns it into the
 file encoding. ``cam_rgb`` is derived from LibRaw's ``adobe_coeff`` table the way
@@ -47,6 +54,9 @@ SRGB_TO_XYZ = np.array(
 """LibRaw's ``xyz_rgb``: linear sRGB (D65) to CIE XYZ."""
 
 LUMA_WEIGHTS = (0.2126, 0.7152, 0.0722)
+
+DEMOSAIC = "directional"
+"""Default of :func:`demosaic`, used by :func:`sensor_noise`."""
 
 
 @lru_cache(maxsize=4)
@@ -134,20 +144,58 @@ _MHC_ROW = [[0, 0, 0.5, 0, 0], [0, -1, 0, -1, 0], [-1, 4, 5, 4, -1], [0, -1, 0, 
 _MHC_DIAGONAL = [[0, 0, -1.5, 0, 0], [0, 2, 0, 2, 0], [-1.5, 0, 6, 0, -1.5], [0, 2, 0, 2, 0], [0, 0, -1.5, 0, 0]]
 
 
-def demosaic(bayer: torch.Tensor, method: str = "chroma") -> torch.Tensor:
+def _shifted(x: torch.Tensor, dy: int, dx: int) -> torch.Tensor:
+    """``x[..., y + dy, x + dx]`` for ``|dy|, |dx| <= 2``, reflect-padded at the borders."""
+    height, width = x.shape[-2:]
+    padded = F.pad(x, (2, 2, 2, 2), mode="reflect")
+    return padded[..., 2 + dy : 2 + dy + height, 2 + dx : 2 + dx + width]
+
+
+def _colour_difference_planes(bayer: torch.Tensor, green: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
+    """Red and blue as ``green`` plus the bilinearly interpolated colour differences."""
+    spread = torch.tensor(_RED_BLUE_KERNEL, dtype=bayer.dtype, device=bayer.device)[None, None]
+    planes = []
+    for c in (0, 2):
+        difference = (bayer - green) * masks[:, c : c + 1]
+        planes.append(green + F.conv2d(F.pad(difference, (1, 1, 1, 1), mode="reflect"), spread))
+    return torch.cat([planes[0], green, planes[1]], dim=1)
+
+
+def _directional(bayer: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
+    """Hamilton-Adams green along rows and along columns, choosing per pixel like AHD."""
+    is_green = masks[:, 1:2] > 0
+    candidates = []
+    for dy, dx in ((0, 1), (1, 0)):
+        before, after = _shifted(bayer, -dy, -dx), _shifted(bayer, dy, dx)
+        estimate = (before + after) / 2 + (2 * bayer - _shifted(bayer, -2 * dy, -2 * dx) - _shifted(bayer, 2 * dy, 2 * dx)) / 4
+        # LibRaw's ULIM: the estimate stays between the two green neighbours.
+        estimate = torch.maximum(torch.minimum(estimate, torch.maximum(before, after)), torch.minimum(before, after))
+        rgb = _colour_difference_planes(bayer, torch.where(is_green, bayer, estimate), masks)
+        variation = sum((rgb - _shifted(rgb, s * dy, s * dx)).abs().sum(dim=1, keepdim=True) for s in (-1, 1))
+        candidates.append((rgb, F.avg_pool2d(F.pad(variation, (1, 1, 1, 1), mode="reflect"), 3, stride=1)))
+    (along_rows, row_variation), (along_cols, col_variation) = candidates
+    return torch.where(row_variation <= col_variation, along_rows, along_cols)
+
+
+def demosaic(bayer: torch.Tensor, method: str = DEMOSAIC) -> torch.Tensor:
     """Demosaic an RGGB mosaic.
 
     How the channels' noise is correlated after demosaicing matters here:
     ``rgb_cam`` has large negative terms, in which correlated noise largely
-    cancels and independent noise does not. LibRaw's AHD interpolates green,
-    then the colour differences ``R - G`` and ``B - G``, which leaves red and
-    blue noise riding on green's.
+    cancels and independent noise does not. LibRaw's AHD interpolates green
+    along rows and along columns, red and blue as green plus the interpolated
+    colour differences ``R - G`` and ``B - G``, and keeps, per pixel, the
+    direction whose result is the more homogeneous.
 
-    - ``"chroma"``: the same structure without AHD's choice of direction:
-      green by Malvar-He-Cutler, red and blue as green plus the bilinearly
-      interpolated colour difference. Closest to LOD: re-simulating LOD frames
-      reproduces their measured noise slope within 2% (G) and 10% (B); red
-      reads about 1.6 times too high.
+    - ``"directional"``: that structure, with AHD's CIELab homogeneity replaced
+      by the smaller local variation along the direction (3×3 mean). Closest
+      to LOD: on train pairs (#52) it reproduces the camera-space correlations
+      of the real noise (R-G, R-B, G-B about 0.75 / 0.33 / 0.57 against 0.77 /
+      0.33 / 0.55) and blue's variance within 6%; red's LOD-domain variance
+      reads about 1.4 times too high.
+    - ``"chroma"``: green by Malvar-He-Cutler, red and blue from the colour
+      differences, with no choice of direction; red and blue noise come out
+      too correlated (0.62 against 0.33) and blue's too weak.
     - ``"mhc"``: Malvar, He & Cutler 2004, gradient-corrected linear kernels.
     - ``"bilinear"``: each channel on its own; its channels' noise is nearly
       independent, and LOD-domain noise comes out 1.5 to 2 times too high.
@@ -157,7 +205,7 @@ def demosaic(bayer: torch.Tensor, method: str = "chroma") -> torch.Tensor:
 
     Args:
         bayer: Shape ``(N, 1, H, W)``, ``H`` and ``W`` at least 3.
-        method: ``"chroma"``, ``"mhc"`` or ``"bilinear"``.
+        method: ``"directional"``, ``"chroma"``, ``"mhc"`` or ``"bilinear"``.
 
     Returns:
         rgb: Shape ``(N, 3, H, W)``; measured samples are kept unchanged.
@@ -170,16 +218,12 @@ def demosaic(bayer: torch.Tensor, method: str = "chroma") -> torch.Tensor:
     if method == "bilinear":
         kernels = torch.tensor([_RED_BLUE_KERNEL, _GREEN_KERNEL, _RED_BLUE_KERNEL], dtype=bayer.dtype, device=bayer.device)
         return F.conv2d(F.pad(bayer * masks, (1, 1, 1, 1), mode="reflect"), kernels[:, None], groups=3)
+    if method == "directional":
+        return _directional(bayer, masks)
     if method == "chroma":
         green_kernel = torch.tensor(_MHC_GREEN, dtype=bayer.dtype, device=bayer.device)[None, None] / 8
         green_at_rb = F.conv2d(F.pad(bayer, (2, 2, 2, 2), mode="reflect"), green_kernel)
-        green = torch.where(masks[:, 1:2] > 0, bayer, green_at_rb)
-        spread = torch.tensor(_RED_BLUE_KERNEL, dtype=bayer.dtype, device=bayer.device)[None, None]
-        planes = []
-        for c in (0, 2):
-            difference = (bayer - green) * masks[:, c : c + 1]
-            planes.append(green + F.conv2d(F.pad(difference, (1, 1, 1, 1), mode="reflect"), spread))
-        return torch.cat([planes[0], green, planes[1]], dim=1)
+        return _colour_difference_planes(bayer, torch.where(masks[:, 1:2] > 0, bayer, green_at_rb), masks)
     if method != "mhc":
         raise ValueError(f"未知的去馬賽克方法：{method}")
     row = torch.tensor(_MHC_ROW, dtype=bayer.dtype, device=bayer.device)

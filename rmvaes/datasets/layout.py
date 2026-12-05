@@ -14,6 +14,11 @@ IMAGE_SETS: dict[str, tuple[str, str]] = {
 
 LOD_RAW_DARK_ANNOTATIONS = "LOD/RAW-dark-Annotations"
 
+LOD_NORMAL: dict[str, str] = {"raw": "LOD/RAW_normal", "jpeg": "LOD/RGB_normal"}
+"""Long exposures of the same scenes: ``RAW_normal/<id>.png`` (16-bit, converted like ``RAW_dark``
+without the exposure ratio) and the camera's ``RGB_normal/<id>.JPG``. The normal frame of dark
+frame ``n`` is ``n - 1`` (:func:`rmvaes.pairs.normal_id`)."""
+
 SBU_SPLITS: dict[str, str] = {
     "train": "SBU-shadow/SBUTrain4KRecoveredSmall",
     "test": "SBU-shadow/SBU-Test",
