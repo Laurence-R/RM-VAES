@@ -31,15 +31,16 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/tonemap.py`、`enhance.py`、`segmenter.py`、`io.py` | 管線的各個算子 |
 | `rmvaes/encoding.py` | LOD `RAW_dark` 的 LibRaw 色調曲線（`decode()` 還原成線性值） |
 | `rmvaes/noise.py` | 單張影像的 Poisson-Gaussian 雜訊估計（純函式，逐通道 `(a, b)`） |
+| `rmvaes/unprocess.py` | 逆向 ISP：sRGB 照片 → LOD `RAW_dark` 的線性空間（Canon 5D IV 色彩矩陣、去白平衡、感測器解析度的 Bayer 雜訊、LOD 的 5.6 倍縮小）；`measure_conditions()` 以模擬校正量出 LOD 影像的白平衡、亮度、雜訊 |
 | `rmvaes/denoise.py` | 線性 RGB 的降噪：GAT → guided filter → 精確無偏反 GAT，逐張逐通道的 `(a, b)`；`noise_params()` 把 `noise.py` 的擬合轉成參數 |
 | `rmvaes/clahe.py` | 高位元 CLAHE（`clahe_hbd`）：線性 RGB 進出，4096 格、格內內插、float 輸出；舊管線仍用 `enhance.apply_clahe_gpu` |
-| `rmvaes/datasets/` | `lod.py`（依檔名開頭編號配對 RGB 與 RAW、讀 VOC 標註）；`layout.py`（LOD 的資料夾結構）、`splits.py`（切分規則，純函式）、`manifest.py`（清單讀寫與驗證）、`scenes.py`（縮圖） |
+| `rmvaes/datasets/` | `lod.py`（依檔名開頭編號配對 RGB 與 RAW、讀 VOC 標註）；`layout.py`（LOD 與 SBU-Shadow 的資料夾結構）、`splits.py`（切分規則，純函式）、`manifest.py`（清單讀寫與驗證）、`scenes.py`（縮圖） |
 | `data/splits/` | 定案的資料清單（檔名 + SHA-256），影像不在 repo。目前只有 `lod.json`（2026-12-05 定案，#37） |
 | `rmvaes/eval/` | `metrics.py`（純函式的 mAP、P/R/F1）、`detection.py`（跑 YOLO、讀 YOLO 標註） |
 | `rmvaes/methods.py` | 共用 RM-VAES 算子的對照方法：`linear`、`reinhard`、`clahe`、`l-r` |
 | `rmvaes/baselines/` | 外部對照方法，目前有 `sci_pp.py`（SCI++）；ZeroDCE++ 待加入 |
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
-| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py` |
+| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py` |
 
 管線實作上要知道的事：
 
@@ -47,6 +48,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 - 分割 engine 由 `scripts/export_engine.py` 產生（dynamic、FP16），**輸出 logits**，先還原再 argmax，才和 `YOLO.predict()` 一致。engine 綁定編譯它的 GPU。
 - **管線對輸入曝光敏感。** CLAHE（256 格直方圖）與遮罩分支（先 min-max）的結果取決於輸入在 `[0, 1]` 裡怎麼分布；輸入太暗時 CLAHE 輸出會變成常數。LOD 的 16-bit RAW 除以 65535 分布得夠開。
 - **LOD 的 `RAW_dark` 不是線性的。** 官方轉檔乘了每張不同的曝光比，再套 LibRaw 預設的 BT.709 曲線。雜訊模型、降噪與逆向 ISP 都要先用 `rmvaes.encoding.decode()` 還原成線性值；舊管線直接把編碼值當線性用。
+- **LOD 是在感測器解析度（6720×4480）轉檔後，才用 `cv2.resize` 的雙線性縮成 1200×800。** 雜訊與截在 0 都發生在縮小前；模擬 LOD 雜訊時要照這個順序（`rmvaes.unprocess.sensor_noise`）。
 - `linear_tm_gpu`、`reinhard_tm_gpu` 對齊 OpenCV，差別只在 Reinhard 的亮度權重用正確的 RGB 順序；`tests/test_tonemap.py` 鎖住等價性。
 
 ## 實驗紀錄（`rmvaes/experiment/`）

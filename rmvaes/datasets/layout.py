@@ -1,6 +1,6 @@
-"""Folder layout of the LOD release, relative to the data root.
+"""Folder layout of the LOD and SBU-Shadow releases, relative to the data root.
 
-The data root holds ``LOD/`` with the folders below. Its location differs
+The data root holds ``LOD/`` and ``SBU-shadow/`` with the folders below. Its location differs
 between machines, so it is always passed in.
 """
 
@@ -13,3 +13,9 @@ IMAGE_SETS: dict[str, tuple[str, str]] = {
 """Cache name to ``(folder, decoder)``."""
 
 LOD_RAW_DARK_ANNOTATIONS = "LOD/RAW-dark-Annotations"
+
+SBU_SPLITS: dict[str, str] = {
+    "train": "SBU-shadow/SBUTrain4KRecoveredSmall",
+    "test": "SBU-shadow/SBU-Test",
+}
+"""SBU-Shadow split to its folder; each holds ``ShadowImages/*.jpg`` and ``ShadowMasks/*.png``."""

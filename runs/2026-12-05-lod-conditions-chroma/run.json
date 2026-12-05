@@ -1,0 +1,17 @@
+{
+  "name": "2026-12-05-lod-conditions-chroma",
+  "experiment": "inverse-isp",
+  "status": "finished",
+  "started_at": "2026-12-05T22:37:14+08:00",
+  "finished_at": "2026-12-05T22:59:51+08:00",
+  "duration_s": 1356.3,
+  "argv": [
+    "scripts/lod_conditions.py",
+    "--data-root",
+    "D:/datasets",
+    "--name",
+    "lod-conditions-chroma"
+  ],
+  "tags": {},
+  "error": null
+}

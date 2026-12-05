@@ -18,6 +18,11 @@ REALTIME_BUDGET_MS = 30.0
 
 LIBRAW_GAMMA = (1 / 2.222, 4.5)
 """Power and toe slope of the curve LibRaw applies to LOD ``RAW_dark`` (rawpy's default gamma)."""
+LOD_CAM_XYZ = (0.6446, -0.0366, -0.0864, -0.4436, 1.2204, 0.2513, -0.0952, 0.2496, 0.6348)
+"""LibRaw's ``adobe_coeff`` for the Canon EOS 5D Mark IV that shot LOD (XYZ to camera, row-major)."""
+LOD_DOWNSCALE = 5.6
+"""LOD's frames were converted at the sensor's 6720×4480, then shrunk to 1200×800 with
+``cv2.resize``'s default bilinear (``INTER_LINEAR``, no antialiasing)."""
 NOISE_WINDOW = 9
 """Box size whose mean is subtracted to leave the noise residual."""
 NOISE_BINS = 16

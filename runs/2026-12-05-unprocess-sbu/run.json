@@ -1,0 +1,19 @@
+{
+  "name": "2026-12-05-unprocess-sbu",
+  "experiment": "inverse-isp",
+  "status": "finished",
+  "started_at": "2026-12-05T22:59:56+08:00",
+  "finished_at": "2026-12-05T23:03:58+08:00",
+  "duration_s": 242.4,
+  "argv": [
+    "scripts/unprocess_sbu.py",
+    "--data-root",
+    "D:/datasets",
+    "--conditions",
+    "runs/2026-12-05-lod-conditions-chroma/conditions.csv",
+    "--out",
+    "D:/datasets/SBU-LOD"
+  ],
+  "tags": {},
+  "error": null
+}

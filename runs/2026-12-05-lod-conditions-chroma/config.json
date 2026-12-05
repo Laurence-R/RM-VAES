@@ -1,0 +1,29 @@
+{
+  "split": "train",
+  "frames": 1600,
+  "downscale": 5.6,
+  "limit": null,
+  "camera": "Canon EOS 5D Mark IV",
+  "cam_xyz": [
+    0.6446,
+    -0.0366,
+    -0.0864,
+    -0.4436,
+    1.2204,
+    0.2513,
+    -0.0952,
+    0.2496,
+    0.6348
+  ],
+  "saturated": 0.98,
+  "calibration_radius": 8,
+  "denoise": {
+    "radius": 3,
+    "eps": 2.0
+  },
+  "noise": {
+    "window": 9,
+    "bins": 16,
+    "clip_sigma": 4.0
+  }
+}
