@@ -1,0 +1,15 @@
+{
+  "name": "2026-12-05-lod-conditions",
+  "experiment": "inverse-isp",
+  "status": "finished",
+  "started_at": "2026-12-05T21:58:16+08:00",
+  "finished_at": "2026-12-05T22:26:12+08:00",
+  "duration_s": 1675.6,
+  "argv": [
+    "scripts/lod_conditions.py",
+    "--data-root",
+    "D:/datasets"
+  ],
+  "tags": {},
+  "error": null
+}
