@@ -15,8 +15,10 @@ full 16-bit range, so a file value divided by 65535 is the curve's output.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
+import torch
 
 from rmvaes.config import LIBRAW_GAMMA
 
@@ -46,6 +48,7 @@ class GammaCurve:
         return self.toe * self.slope
 
 
+@lru_cache(maxsize=8)
 def libraw_curve(power: float = LIBRAW_GAMMA[0], slope: float = LIBRAW_GAMMA[1]) -> GammaCurve:
     """Solve the segment junction the way LibRaw's ``gamma_curve`` does.
 
@@ -105,3 +108,35 @@ def decode(encoded: np.ndarray, curve: GammaCurve | None = None) -> np.ndarray:
     y = np.clip(np.asarray(encoded, dtype=np.float64), 0.0, 1.0)
     power_part = np.power((np.maximum(y, curve.toe_encoded) + curve.offset) / (1 + curve.offset), 1 / curve.power)
     return np.where(y < curve.toe_encoded, y / curve.slope, power_part)
+
+
+def encode_tensor(linear: torch.Tensor, curve: GammaCurve | None = None) -> torch.Tensor:
+    """:func:`encode` for torch tensors, on any device.
+
+    Args:
+        linear: Linear values, any shape.
+        curve: Curve to apply. Defaults to :func:`libraw_curve`.
+
+    Returns:
+        encoded: Tensor of the same shape and dtype in ``[0, 1]``.
+    """
+    curve = curve or libraw_curve()
+    x = linear.clamp(0.0, 1.0)
+    power_part = (1 + curve.offset) * x.clamp_min(curve.toe).pow(curve.power) - curve.offset
+    return torch.where(x < curve.toe, x * curve.slope, power_part)
+
+
+def decode_tensor(encoded: torch.Tensor, curve: GammaCurve | None = None) -> torch.Tensor:
+    """:func:`decode` for torch tensors, on any device.
+
+    Args:
+        encoded: Encoded values in ``[0, 1]``, any shape.
+        curve: Curve to invert. Defaults to :func:`libraw_curve`.
+
+    Returns:
+        linear: Tensor of the same shape and dtype in ``[0, 1]``.
+    """
+    curve = curve or libraw_curve()
+    y = encoded.clamp(0.0, 1.0)
+    power_part = ((y.clamp_min(curve.toe_encoded) + curve.offset) / (1 + curve.offset)).pow(1 / curve.power)
+    return torch.where(y < curve.toe_encoded, y / curve.slope, power_part)
