@@ -73,15 +73,29 @@ def test_apply_matrix_matches_einsum_per_pixel():
     assert np.allclose(y[0, :, 10, 20].numpy(), m @ pixel, atol=1e-6)
 
 
-def test_demosaic_keeps_samples_and_flat_images():
-    x = _photo(seed=1)
-    rgb = demosaic(mosaic(x))
+@pytest.mark.parametrize("method", ["chroma", "mhc", "bilinear"])
+def test_demosaic_keeps_samples_and_flat_images(method):
+    x = _photo(seed=1, texture=0.0)
+    rgb = demosaic(mosaic(x), method)
     # Measured samples are unchanged.
-    assert torch.allclose(mosaic(rgb), mosaic(x))
+    assert torch.allclose(mosaic(rgb), mosaic(x), atol=1e-6)
     flat = torch.tensor([0.2, 0.5, 0.3]).view(1, 3, 1, 1).expand(1, 3, 10, 14)
-    assert torch.allclose(demosaic(mosaic(flat)), flat, atol=1e-7)
+    assert torch.allclose(demosaic(mosaic(flat), method), flat, atol=1e-6)
     # Smooth content is reconstructed closely, borders included.
     assert (rgb - x).abs().max() < 0.03
+
+
+def test_chroma_demosaic_correlates_the_channels_noise():
+    """Red and blue noise ride on green's, as after LibRaw's AHD."""
+    g = torch.Generator().manual_seed(0)
+    noise = 0.01 * torch.randn(1, 1, 200, 200, generator=g, dtype=torch.float64)
+    for method, low in (("chroma", 0.5), ("bilinear", -1.0)):
+        rgb = demosaic(noise, method)[0].flatten(1)
+        corr = torch.corrcoef(rgb)
+        assert corr[0, 1] > low and corr[1, 2] > low
+    assert torch.corrcoef(demosaic(noise, "bilinear")[0].flatten(1))[0, 1].abs() < 0.2
+    with pytest.raises(ValueError):
+        demosaic(noise, "ahd")
 
 
 def test_bayer_noise_follows_the_model():

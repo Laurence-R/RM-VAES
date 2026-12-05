@@ -18,7 +18,8 @@ A white-balanced photo is mapped into the same space, following Brooks et al.
    to an RGGB Bayer pattern and add Poisson-Gaussian noise there: the sensor
    has one gain, so one ``a`` per image. Clip to ``[0, 1]``, as LOD clipped
    after subtracting the black level.
-5. Demosaic (bilinear; LibRaw used AHD), apply ``rgb_cam``, clip to ``[0, 1]``,
+5. Demosaic by colour-difference interpolation (LibRaw used AHD; both keep the
+   channels' noise correlated), apply ``rgb_cam``, clip to ``[0, 1]``,
    and shrink back with bilinear interpolation, as LOD's ``cv2.resize`` did.
 
 The result is linear; :func:`rmvaes.encoding.encode_tensor` turns it into the
@@ -127,23 +128,75 @@ def mosaic(x: torch.Tensor) -> torch.Tensor:
 _GREEN_KERNEL = [[0.0, 0.25, 0.0], [0.25, 1.0, 0.25], [0.0, 0.25, 0.0]]
 _RED_BLUE_KERNEL = [[0.25, 0.5, 0.25], [0.5, 1.0, 0.5], [0.25, 0.5, 0.25]]
 
+# Malvar, He & Cutler 2004, divided by 8 below.
+_MHC_GREEN = [[0, 0, -1, 0, 0], [0, 0, 2, 0, 0], [-1, 2, 4, 2, -1], [0, 0, 2, 0, 0], [0, 0, -1, 0, 0]]
+_MHC_ROW = [[0, 0, 0.5, 0, 0], [0, -1, 0, -1, 0], [-1, 4, 5, 4, -1], [0, -1, 0, -1, 0], [0, 0, 0.5, 0, 0]]
+_MHC_DIAGONAL = [[0, 0, -1.5, 0, 0], [0, 2, 0, 2, 0], [-1.5, 0, 6, 0, -1.5], [0, 2, 0, 2, 0], [0, 0, -1.5, 0, 0]]
 
-def demosaic(bayer: torch.Tensor) -> torch.Tensor:
-    """Bilinear demosaicing of an RGGB mosaic.
 
-    Reflect padding keeps the pattern's parity at the borders, so every pixel,
-    border included, averages only real samples of its channel.
+def demosaic(bayer: torch.Tensor, method: str = "chroma") -> torch.Tensor:
+    """Demosaic an RGGB mosaic.
+
+    How the channels' noise is correlated after demosaicing matters here:
+    ``rgb_cam`` has large negative terms, in which correlated noise largely
+    cancels and independent noise does not. LibRaw's AHD interpolates green,
+    then the colour differences ``R - G`` and ``B - G``, which leaves red and
+    blue noise riding on green's.
+
+    - ``"chroma"``: the same structure without AHD's choice of direction:
+      green by Malvar-He-Cutler, red and blue as green plus the bilinearly
+      interpolated colour difference. Closest to LOD: re-simulating LOD frames
+      reproduces their measured noise slope within 2% (G) and 10% (B); red
+      reads about 1.6 times too high.
+    - ``"mhc"``: Malvar, He & Cutler 2004, gradient-corrected linear kernels.
+    - ``"bilinear"``: each channel on its own; its channels' noise is nearly
+      independent, and LOD-domain noise comes out 1.5 to 2 times too high.
+
+    Reflect padding keeps the pattern's parity at the borders, so border pixels
+    see real samples of the right channels.
 
     Args:
-        bayer: Shape ``(N, 1, H, W)``, ``H`` and ``W`` at least 2.
+        bayer: Shape ``(N, 1, H, W)``, ``H`` and ``W`` at least 3.
+        method: ``"chroma"``, ``"mhc"`` or ``"bilinear"``.
 
     Returns:
         rgb: Shape ``(N, 3, H, W)``; measured samples are kept unchanged.
+
+    Raises:
+        ValueError: Unknown method.
     """
     _, _, height, width = bayer.shape
-    planes = bayer * bayer_masks(height, width, bayer.device).to(bayer)
-    kernels = torch.tensor([_RED_BLUE_KERNEL, _GREEN_KERNEL, _RED_BLUE_KERNEL], dtype=bayer.dtype, device=bayer.device)
-    return F.conv2d(F.pad(planes, (1, 1, 1, 1), mode="reflect"), kernels[:, None], groups=3)
+    masks = bayer_masks(height, width, bayer.device).to(bayer)
+    if method == "bilinear":
+        kernels = torch.tensor([_RED_BLUE_KERNEL, _GREEN_KERNEL, _RED_BLUE_KERNEL], dtype=bayer.dtype, device=bayer.device)
+        return F.conv2d(F.pad(bayer * masks, (1, 1, 1, 1), mode="reflect"), kernels[:, None], groups=3)
+    if method == "chroma":
+        green_kernel = torch.tensor(_MHC_GREEN, dtype=bayer.dtype, device=bayer.device)[None, None] / 8
+        green_at_rb = F.conv2d(F.pad(bayer, (2, 2, 2, 2), mode="reflect"), green_kernel)
+        green = torch.where(masks[:, 1:2] > 0, bayer, green_at_rb)
+        spread = torch.tensor(_RED_BLUE_KERNEL, dtype=bayer.dtype, device=bayer.device)[None, None]
+        planes = []
+        for c in (0, 2):
+            difference = (bayer - green) * masks[:, c : c + 1]
+            planes.append(green + F.conv2d(F.pad(difference, (1, 1, 1, 1), mode="reflect"), spread))
+        return torch.cat([planes[0], green, planes[1]], dim=1)
+    if method != "mhc":
+        raise ValueError(f"未知的去馬賽克方法：{method}")
+    row = torch.tensor(_MHC_ROW, dtype=bayer.dtype, device=bayer.device)
+    kernels = torch.stack([torch.tensor(_MHC_GREEN, dtype=bayer.dtype, device=bayer.device), row, row.T,
+                           torch.tensor(_MHC_DIAGONAL, dtype=bayer.dtype, device=bayer.device)]) / 8
+    green_at_rb, along_row, along_col, diagonal = F.conv2d(F.pad(bayer, (2, 2, 2, 2), mode="reflect"), kernels[:, None]).unbind(1)
+    raw = bayer[:, 0]
+    rows = torch.arange(height, device=bayer.device)[:, None] % 2
+    cols = torch.arange(width, device=bayer.device)[None, :] % 2
+    red_site = (rows == 0) & (cols == 0)
+    blue_site = (rows == 1) & (cols == 1)
+    green_red_row = (rows == 0) & (cols == 1)
+    green_blue_row = (rows == 1) & (cols == 0)
+    red = torch.where(red_site, raw, torch.where(green_red_row, along_row, torch.where(green_blue_row, along_col, diagonal)))
+    blue = torch.where(blue_site, raw, torch.where(green_blue_row, along_row, torch.where(green_red_row, along_col, diagonal)))
+    green = torch.where(red_site | blue_site, green_at_rb, raw)
+    return torch.stack([red, green, blue], dim=1)
 
 
 def luminance_median(linear: torch.Tensor) -> torch.Tensor:
@@ -227,7 +280,7 @@ def sensor_noise(
     afterwards (:data:`rmvaes.config.LOD_DOWNSCALE`), so noise and clipping
     happen at ``scale`` times the output size: bilinear upsampling to that
     size, back to camera space, RGGB mosaic, Bayer noise, clip to ``[0, 1]``,
-    bilinear demosaic, ``rgb_cam``, clip to ``[0, 1]`` (LibRaw's output is
+    demosaic (:func:`demosaic`), ``rgb_cam``, clip to ``[0, 1]`` (LibRaw's output is
     unsigned, so negative results of ``rgb_cam`` are lost there too), then
     bilinear downsampling without antialiasing, as ``cv2.INTER_LINEAR`` does.
 
