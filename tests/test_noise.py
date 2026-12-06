@@ -6,7 +6,14 @@ import pytest
 import torch
 
 from rmvaes.encoding import decode, decode_tensor, encode, encode_tensor, libraw_curve
-from rmvaes.noise import box_residual, clipped_variance, estimate_image_noise, estimate_noise, fit_line
+from rmvaes.noise import (
+    box_residual,
+    clipped_variance,
+    estimate_image_noise,
+    estimate_noise,
+    fit_line,
+    mad_variance,
+)
 
 
 def test_libraw_curve_matches_bt709_constants():
@@ -48,6 +55,16 @@ def test_clipped_variance_ignores_sparse_outliers():
     assert clipped_variance(values) == pytest.approx(0.01, rel=0.02)
     with pytest.raises(ValueError):
         clipped_variance(np.array([]))
+
+
+def test_mad_variance_is_the_gaussian_variance_and_ignores_sparse_outliers():
+    rng = np.random.default_rng(0)
+    values = rng.normal(0.3, 0.1, 200_000)
+    assert mad_variance(values) == pytest.approx(0.01, rel=0.02)
+    values[:4000] = rng.uniform(1.0, 5.0, 4000)  # 2 % edges
+    assert mad_variance(values) == pytest.approx(0.01, rel=0.06)
+    with pytest.raises(ValueError):
+        mad_variance(np.array([]))
 
 
 def test_box_residual_keeps_white_noise_variance():
@@ -129,3 +146,21 @@ def test_estimate_image_noise_fits_each_channel():
     assert [f.a for f in fits] == pytest.approx(gains, rel=0.1)
     with pytest.raises(ValueError):
         estimate_image_noise(clean)
+
+
+def test_estimate_image_noise_with_mad_and_stride_fits_each_channel():
+    rng = np.random.default_rng(4)
+    clean = _scene(400, 600, rng)
+    gains = (0.02, 0.01, 0.015)
+    image = np.stack([clean + rng.normal(size=clean.shape) * np.sqrt(g * clean) for g in gains], axis=-1)
+    fits = estimate_image_noise(np.clip(image, 0, 1), min_count=500, statistic="mad", stride=2)
+    # A quarter of the residuals: the texture bias spreads a little more than with every residual.
+    assert [f.a for f in fits] == pytest.approx(gains, rel=0.15)
+    # A bin needs min_count // stride**2 residuals.
+    assert all(f.counts.sum() <= 200 * 300 for f in fits)
+
+
+@pytest.mark.parametrize("options", [{"statistic": "mean"}, {"stride": 0}])
+def test_estimate_noise_rejects_unknown_options(options):
+    with pytest.raises(ValueError):
+        estimate_noise(np.full((50, 50), 0.5), **options)

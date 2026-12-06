@@ -9,10 +9,12 @@ Method, after Foi et al. (2008):
    little texture. Windows that touch a saturated pixel (1) are skipped,
    because saturation removes the noise.
 2. Group pixels by their box mean and take a sigma-clipped variance in each
-   group. Clipping drops edges and small highlights. Plain variance is used, not
-   the median absolute deviation: after demosaicing the noise variance differs
-   between Bayer sites, and the MAD of such a mixture underestimates it by
-   about a quarter.
+   group. Clipping drops edges and small highlights. Plain variance is the
+   default, not the median absolute deviation: after demosaicing the noise
+   variance differs between Bayer sites, and on a simulated mosaic the MAD of
+   such a mixture underestimated it by about a quarter. The live pipeline uses
+   the MAD anyway (``statistic="mad"``, every second residual): it is one pass
+   instead of up to ten, and on LOD's train pairs it denoised better (#59).
 3. Fit ``a`` and ``b`` by weighted least squares. ``b`` may be negative.
 
 On LOD the variance is a straight line in the mean, but the line crosses zero
@@ -145,6 +147,32 @@ def clipped_variance(values: np.ndarray, sigma: float = NOISE_CLIP_SIGMA, iterat
     return float(v[keep].var())
 
 
+def mad_variance(values: np.ndarray) -> float:
+    """Variance from the median absolute deviation, ``(1.4826 * MAD)**2``.
+
+    Consistent for Gaussian data. The residuals of a bin are skewed (their
+    median sits about 0.3 standard deviations below 0 on LOD), so the deviation
+    is taken from the median, not from 0.
+
+    Args:
+        values: 1-D sample.
+
+    Returns:
+        variance: Robust variance estimate.
+
+    Raises:
+        ValueError: ``values`` is empty.
+    """
+    v = np.asarray(values, dtype=np.float64).ravel()
+    if v.size == 0:
+        raise ValueError("沒有資料可算變異數")
+    return float((_MAD_TO_STD * np.median(np.abs(v - np.median(v)))) ** 2)
+
+
+STATISTICS = ("clipped", "mad")
+"""Per-bin variance statistics: :func:`clipped_variance` and :func:`mad_variance`."""
+
+
 def _weighted_line(m: np.ndarray, v: np.ndarray, n: np.ndarray) -> tuple[float, float]:
     """Weighted least squares with weights from the line's own prediction."""
     design = np.stack([m, np.ones_like(m)], axis=1)
@@ -244,6 +272,8 @@ def estimate_noise(
     bins: int = NOISE_BINS,
     min_count: int = NOISE_MIN_COUNT,
     sigma: float = NOISE_CLIP_SIGMA,
+    statistic: str = "clipped",
+    stride: int = 1,
 ) -> NoiseFit:
     """Estimate ``(a, b)`` of one linear channel.
 
@@ -254,21 +284,33 @@ def estimate_noise(
         channel: 2-D linear image in ``[0, 1]``.
         window: Box size of :func:`box_residual`.
         bins: Number of intensity bins.
-        min_count: Smallest bin that is kept.
+        min_count: Smallest bin that is kept, in full-resolution pixels: with
+            ``stride`` a bin needs ``min_count // stride**2`` residuals.
         sigma: Cut of :func:`clipped_variance`.
+        statistic: Per-bin variance, one of :data:`STATISTICS`.
+        stride: Read every ``stride``-th pixel in each direction, starting at
+            the top-left one. The box mean still uses every pixel.
 
     Returns:
         fit: The noise model and the bins behind it.
 
     Raises:
         ValueError: Fewer than two usable bins, for example an image that is
-            almost all saturated.
+            almost all saturated; or an unknown ``statistic`` or a ``stride``
+            below 1.
     """
+    if statistic not in STATISTICS:
+        raise ValueError(f"未知的變異數統計量：{statistic}，可用 {STATISTICS}")
+    if stride < 1:
+        raise ValueError(f"stride 至少是 1：{stride}")
+    variance = clipped_variance if statistic == "clipped" else lambda values, _sigma: mad_variance(values)
+    min_count = max(1, min_count // stride**2)
     x = np.asarray(channel, dtype=np.float64)
     mean, residual = box_residual(x, window)
     saturated = (x >= 1).astype(np.float64)
     usable = cv2.blur(saturated, (window, window), borderType=cv2.BORDER_REFLECT) == 0
-    m, r = mean[usable], residual[usable]
+    grid = (slice(None, None, stride), slice(None, None, stride))
+    m, r = mean[grid][usable[grid]], residual[grid][usable[grid]]
     if m.size < 2 * min_count:
         raise ValueError(f"可用像素太少：{m.size}")
     low, high = np.quantile(m, [0.01, 0.99])
@@ -278,7 +320,7 @@ def estimate_noise(
         inside = (m >= left) & (m < right)
         count = int(inside.sum())
         if count >= min_count:
-            rows.append((float(m[inside].mean()), clipped_variance(r[inside], sigma), count))
+            rows.append((float(m[inside].mean()), variance(r[inside], sigma), count))
     if len(rows) < 2:
         raise ValueError("可用的亮度區間少於兩個")
     means, variances, counts = (np.array(column) for column in zip(*rows))
