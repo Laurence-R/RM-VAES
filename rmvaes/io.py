@@ -132,37 +132,38 @@ def iter_chunks(items: list, size: int = CHUNK_SIZE) -> list[list]:
     return [items[start:start + size] for start in range(0, len(items), size)]
 
 
-def save_ldr_images(
-    gpu_ldr_images: list[torch.Tensor],
+def to_uint16_bgr(image: torch.Tensor) -> np.ndarray:
+    """Round one RGB tensor in ``[0, 1]`` to 16-bit BGR on the CPU.
+
+    Args:
+        image: Tensor of shape ``(3, H, W)``.
+
+    Returns:
+        bgr: uint16 array of shape ``(H, W, 3)``, ready for ``cv2.imwrite``.
+    """
+    rgb = image.clamp(0.0, 1.0).mul(65535.0).round().to(torch.int32)
+    return rgb[[2, 1, 0]].permute(1, 2, 0).contiguous().cpu().numpy().astype(np.uint16)
+
+
+def save_hbd_images(
+    gpu_images: list[torch.Tensor],
     valid_paths: list[str],
     output_folder: str,
 ) -> None:
-    """Download fused LDR images once, then write them with OpenCV on CPU.
+    """Write high-bit-depth pipeline outputs as 16-bit PNGs under their input names.
+
+    The pixel values are written as they are (BT.709-encoded, like LOD
+    ``RAW_dark``), so the files read back with :func:`load_hdr_image`.
 
     Args:
-        gpu_ldr_images: GPU RGB tensors of shape (3, H, W), float32 in [0, 1].
-        valid_paths: Original paths, same order as ``gpu_ldr_images``.
-        output_folder: Directory for PNG outputs.
+        gpu_images: RGB tensors of shape (3, H, W), float32 in ``[0, 1]``.
+        valid_paths: Original paths, same order as ``gpu_images``.
+        output_folder: Directory for the PNGs.
     """
     os.makedirs(output_folder, exist_ok=True)
-
-    batch = stack_same_size(gpu_ldr_images)
-    if batch is not None:
-        ldr_u8 = batch.clamp(0.0, 1.0).mul(255.0).to(torch.uint8)
-        ldr_bgr = ldr_u8[:, [2, 1, 0]].permute(0, 2, 3, 1).contiguous().cpu().numpy()
-        for i, src_path in enumerate(tqdm(valid_paths, desc="寫入影像")):
-            save_path = os.path.join(output_folder, os.path.basename(src_path))
-            cv2.imwrite(save_path, ldr_bgr[i])
-        return
-
-    for gpu_img, src_path in tqdm(
-        list(zip(gpu_ldr_images, valid_paths)),
-        desc="寫入影像",
-    ):
-        ldr_u8 = gpu_img.clamp(0.0, 1.0).mul(255.0).to(torch.uint8)
-        ldr_bgr = ldr_u8[[2, 1, 0]].permute(1, 2, 0).contiguous().cpu().numpy()
-        save_path = os.path.join(output_folder, os.path.basename(src_path))
-        cv2.imwrite(save_path, ldr_bgr)
+    for image, src_path in tqdm(list(zip(gpu_images, valid_paths)), desc="寫入影像"):
+        name = os.path.splitext(os.path.basename(src_path))[0] + ".png"
+        cv2.imwrite(os.path.join(output_folder, name), to_uint16_bgr(image))
 
 
 def tensor_to_bgr(image: torch.Tensor) -> np.ndarray:

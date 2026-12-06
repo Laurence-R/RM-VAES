@@ -1,4 +1,4 @@
-"""Folder-level processing: chunks of 32 are loaded, processed, written, then freed."""
+"""Folder-level processing: chunks of 32 are loaded, processed, written as 16-bit PNGs, then freed."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from rmvaes.io import (
     get_image_paths,
     iter_chunks,
     load_all_hdr_images,
-    save_ldr_images,
+    save_hbd_images,
     stack_same_size,
     upload_to_gpu,
 )
@@ -25,15 +25,15 @@ from rmvaes.pipeline import process_batch_gpu
 def run_gpu_pipeline(gpu_images: list[torch.Tensor], model: YOLO) -> list[torch.Tensor]:
     """Process every GPU-resident HDR image.
 
-    Same-size images are stacked so CLAHE, blur, fusion, and Reinhard run as
-    one batch. Mixed sizes stay on GPU and are processed sequentially.
+    Same-size images are stacked and run as one batch; each image still gets
+    its own noise estimate. Mixed sizes stay on GPU and are processed one by one.
 
     Args:
-        gpu_images: HDR tensors of shape (3, H, W) already on GPU.
-        model: YOLO model on the same device.
+        gpu_images: BT.709-encoded RGB tensors of shape (3, H, W) already on GPU.
+        model: High-bit-depth segmenter on the same device.
 
     Returns:
-        gpu_ldr_images: Fused LDR tensors of shape (3, H, W) still on GPU.
+        outputs: Fused high-bit-depth tensors of shape (3, H, W) still on GPU.
     """
     batch = stack_same_size(gpu_images)
     if batch is not None:
@@ -58,7 +58,7 @@ def process_image_chunk(
         image_paths: Paths for this chunk.
         model: YOLO model already on ``device``.
         device: Compute device.
-        output_folder: Directory for PNG outputs.
+        output_folder: Directory for the 16-bit PNG outputs.
 
     Returns:
         count: Number of images written.
@@ -69,11 +69,11 @@ def process_image_chunk(
 
     gpu_images = upload_to_gpu(cpu_images, device)
     del cpu_images
-    gpu_ldr_images = run_gpu_pipeline(gpu_images, model)
+    gpu_outputs = run_gpu_pipeline(gpu_images, model)
     del gpu_images
-    save_ldr_images(gpu_ldr_images, valid_paths, output_folder)
+    save_hbd_images(gpu_outputs, valid_paths, output_folder)
     count = len(valid_paths)
-    del gpu_ldr_images
+    del gpu_outputs
     release_gpu_memory()
     return count
 
@@ -90,7 +90,7 @@ def process_folder(
 
     Args:
         input_folder: Directory of HDR images.
-        output_folder: Directory for the fused LDR PNGs. Created when missing.
+        output_folder: Directory for the fused 16-bit PNGs. Created when missing.
         model: Dark-region segmenter already on ``device``.
         device: Compute device.
         pattern: Glob for input file names. Default ``*.png``.

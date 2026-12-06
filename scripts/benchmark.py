@@ -30,6 +30,11 @@ def parse_args() -> argparse.Namespace:
         help="最多計時幾張。少量影像一次載入 GPU，預設 200。",
     )
     parser.add_argument("--weights", default=str(SEGMENTER_WEIGHTS), help="暗區分割 .pt")
+    parser.add_argument(
+        "--reuse-noise",
+        action="store_true",
+        help="先估好每張的雜訊再計時（像影片的後續幀），雜訊估計不計入",
+    )
     return parser.parse_args()
 
 
@@ -55,7 +60,7 @@ def main() -> None:
     model = load_segmenter(args.weights)
     model.to(device)
 
-    timings, resources = collect_timings(selected, model, device)
+    timings, resources = collect_timings(selected, model, device, reuse_noise=args.reuse_noise)
     if not timings:
         print("沒有成功計時的影像，結束。")
         return

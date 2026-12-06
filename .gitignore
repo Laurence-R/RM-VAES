@@ -20,6 +20,7 @@ lod_images/
 # Pipeline outputs
 output-images-ours/
 output-images-ours-rl/
+output-images-hbd/
 
 # Experiment runs: only the small record files of each run are tracked (results travel with
 # the repo). Checkpoints, predictions, run.log and git.diff stay local.

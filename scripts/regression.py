@@ -9,7 +9,9 @@ Record outputs before touching ``rmvaes/``, then compare after:
 Outputs live in ``.regression/`` (git-ignored). ``compare`` exits non-zero on
 any difference. A pure refactor must report ``ALL IDENTICAL``; an intended
 algorithm change should be recorded again and noted in ``docs/STATUS.md``.
-Needs CUDA, the TensorRT engine, and a few images in ``input-images/``.
+Needs CUDA, the TensorRT engines of both segmenters (the HBD one and
+IMP2026's, for the ``l-r`` baseline), and a few LOD ``RAW_dark`` PNGs in
+``input-images/``.
 """
 
 from __future__ import annotations
@@ -21,7 +23,8 @@ import numpy as np
 import torch
 
 from rmvaes.io import load_hdr_image
-from rmvaes.paths import REPO_ROOT
+from rmvaes.methods import imp2026_lr
+from rmvaes.paths import LEGACY_SEGMENTER_WEIGHTS, REPO_ROOT
 from rmvaes.pipeline import process_batch
 from rmvaes.segmenter import load_segmenter
 from rmvaes.tonemap import linear_tm_gpu, reinhard_tm_gpu
@@ -48,15 +51,20 @@ def collect(image_count: int) -> dict[str, np.ndarray]:
         sys.exit("input-images/ 沒有 PNG。")
     device = torch.device("cuda")
     model = load_segmenter().to(device)
+    legacy = load_segmenter(LEGACY_SEGMENTER_WEIGHTS).to(device)
     hdrs = [load_hdr_image(str(path)).to(device) for path in paths]
     out: dict[str, torch.Tensor] = {}
     with torch.inference_mode():
         for index, hdr in enumerate(hdrs):
-            out[f"single{index}"] = process_batch(hdr.unsqueeze(0), model).fused
+            result = process_batch(hdr.unsqueeze(0), model)
+            out[f"single{index}"] = result.fused
+            out[f"noise{index}"] = torch.cat([result.noise.a, result.noise.b], dim=1)
         if len({tuple(h.shape) for h in hdrs}) == 1:
             out["batch"] = process_batch(torch.stack(hdrs), model).fused
         shown = process_batch(hdrs[0].unsqueeze(0), model, previews=True)
         out["preview_clahe"], out["preview_mask"] = shown.clahe, shown.mask
+        out["reused_noise"] = process_batch(hdrs[1 % len(hdrs)].unsqueeze(0), model, noise=shown.noise).fused
+        out["imp2026_lr"] = imp2026_lr(hdrs[0].unsqueeze(0), legacy)
         out["linear"] = linear_tm_gpu(hdrs[0])
         out["reinhard"] = reinhard_tm_gpu(hdrs[0], gamma=2.2, intensity=0.5, color_adapt=0.3)
     return {name: tensor.detach().float().cpu().numpy() for name, tensor in out.items()}

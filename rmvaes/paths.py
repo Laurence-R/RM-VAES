@@ -10,8 +10,11 @@ SPLITS_DIR = REPO_ROOT / "data" / "splits"
 """Committed dataset lists (file names and SHA-256). The images are not in the repository."""
 RUNS_DIR = REPO_ROOT / "runs"
 """Experiment run folders. Only each run's small record files are committed."""
-SEGMENTER_WEIGHTS = WEIGHTS_DIR / "yolo26n-sem-dark.pt"
-"""Dark-region segmenter. Its FP16 engine sits beside it as ``.engine``."""
+SEGMENTER_WEIGHTS = WEIGHTS_DIR / "yolo26n-sem-dark-hbd.pt"
+"""High-bit-depth dark-region segmenter of the pipeline (#42): trained with ultralytics-hbd on
+denoised, BT.709-encoded 16-bit SBU-LOD. Its FP16 engine sits beside it as ``.engine``."""
+LEGACY_SEGMENTER_WEIGHTS = WEIGHTS_DIR / "yolo26n-sem-dark.pt"
+"""IMP2026's segmenter (8-bit, green-shifted SBU), used only by the ``l-r`` baseline."""
 
 
 def resolve_repo_path(value: str | Path) -> Path:
