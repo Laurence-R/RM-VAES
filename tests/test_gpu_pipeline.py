@@ -39,10 +39,34 @@ def test_two_stream_graph_equals_single_stream_reference(setup):
     model, hdrs = setup
     batch = hdrs[0].unsqueeze(0)
     with torch.inference_mode():
-        reference = _process_batch_sequential(batch, model, previews=True)
+        reference = _process_batch_sequential(batch, model, None, previews=True)
         streamed = process_batch(batch, model, previews=True)
+    assert torch.equal(streamed.noise.a, reference.noise.a)
+    assert torch.equal(streamed.noise.b, reference.noise.b)
     assert torch.equal(streamed.fused, reference.fused)
+    assert torch.equal(streamed.clahe, reference.clahe)
     assert torch.equal(streamed.mask, reference.mask)
+
+
+def test_reused_noise_gives_the_same_output(setup):
+    from rmvaes.pipeline import process_batch
+
+    model, hdrs = setup
+    batch = hdrs[0].unsqueeze(0)
+    with torch.inference_mode():
+        estimated = process_batch(batch, model)
+        reused = process_batch(batch, model, noise=estimated.noise)
+    assert torch.equal(estimated.fused, reused.fused)
+
+
+def test_dark_weight_is_a_probability(setup):
+    from rmvaes.pipeline import process_batch
+
+    model, hdrs = setup
+    with torch.inference_mode():
+        mask = process_batch(hdrs[0].unsqueeze(0), model, previews=True).mask
+    assert mask.shape == (1, 1, *hdrs[0].shape[-2:])
+    assert float(mask.min()) >= 0 and float(mask.max()) <= 1
 
 
 def test_profile_and_previews_do_not_change_output(setup):
