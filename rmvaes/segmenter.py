@@ -1,4 +1,8 @@
-"""YOLO26-SEM-DARK dark-region segmentation through a static FP16 TensorRT engine.
+"""Dark-region segmentation through an FP16 TensorRT engine.
+
+The high-bit-depth pipeline uses :func:`extract_dark_weights` (float letterbox,
+soft weights). :func:`extract_dark_masks` is the IMP2026 path: 8-bit
+letterbox and a hard mask, kept for the ``l-r`` baseline.
 
 The ``.pt`` weights are only used for their class names and to locate the
 sibling ``.engine`` file. Build that engine once per GPU with
@@ -76,6 +80,51 @@ def _letterbox_one(image: torch.Tensor, imgsz: int = SEGMENTER_IMGSZ) -> torch.T
     rgb = torch.from_numpy(np.ascontiguousarray(letter[:, :, ::-1]))
     rgb = rgb.permute(2, 0, 1).unsqueeze(0)
     return rgb.to(device=image.device, dtype=torch.float32, non_blocking=True).div_(255.0)
+
+
+LETTERBOX_PAD = 114 / 255
+"""Ultralytics pads letterboxed images with 114 on the 0-255 scale, scaled to the image's range."""
+
+
+def letterbox_geometry(height: int, width: int, imgsz: int = SEGMENTER_IMGSZ) -> tuple[int, int, int, int, int, int]:
+    """Where ``LetterBox(auto=True, center=True)`` puts an image, as Ultralytics computes it.
+
+    Args:
+        height: Input height.
+        width: Input width.
+        imgsz: Long-side target before stride padding.
+
+    Returns:
+        geometry: ``(new_h, new_w, top, bottom, left, right)``: the resized size
+            and the padding on each side.
+    """
+    ratio = min(imgsz / height, imgsz / width)
+    new_w, new_h = max(round(width * ratio), 1), max(round(height * ratio), 1)
+    dw = (imgsz - new_w) % SEGMENTER_STRIDE / 2
+    dh = (imgsz - new_h) % SEGMENTER_STRIDE / 2
+    return new_h, new_w, round(dh - 0.1), round(dh + 0.1), round(dw - 0.1), round(dw + 0.1)
+
+
+def letterbox_gpu(images: torch.Tensor, imgsz: int = SEGMENTER_IMGSZ) -> torch.Tensor:
+    """Letterbox a float batch on its own device, without rounding to 8 bits.
+
+    Same geometry as Ultralytics' ``LetterBox``; the bilinear resize without
+    antialiasing matches OpenCV's ``INTER_LINEAR`` on float images. Used for the
+    high-bit-depth segmenter, which was trained on 16-bit inputs; the 8-bit
+    :func:`_letterbox_one` stays for the old model.
+
+    Args:
+        images: Shape ``(N, 3, H, W)``, values in ``[0, 1]``.
+        imgsz: Long-side target before stride padding.
+
+    Returns:
+        letterboxed: Shape ``(N, 3, H', W')``, float32.
+    """
+    new_h, new_w, top, bottom, left, right = letterbox_geometry(images.shape[-2], images.shape[-1], imgsz)
+    x = images.float()
+    if (new_h, new_w) != tuple(x.shape[-2:]):
+        x = F.interpolate(x, size=(new_h, new_w), mode="bilinear", align_corners=False)
+    return F.pad(x, (left, right, top, bottom), value=LETTERBOX_PAD)
 
 
 def _torch_dtype(trt_dtype: object, trt: object) -> torch.dtype:
@@ -320,6 +369,69 @@ def _dark_mask_from_output(
             pred = F.interpolate(pred, size=letter_hw, mode="bilinear", align_corners=False)
         class_map = ops.scale_masks(pred, orig_hw)[0].argmax(0)
     return (class_map == dark_class_id).to(dtype=torch.float32)
+
+
+def dark_weights_from_logits(
+    logits: torch.Tensor, orig_hw: tuple[int, int], dark_class_id: int, imgsz: int = SEGMENTER_IMGSZ
+) -> torch.Tensor:
+    """Turn letterboxed logits into a full-resolution dark-region weight in ``[0, 1]``.
+
+    The padding is cut off, the logits are restored to the input size by
+    bilinear interpolation, and the dark-class softmax probability is the
+    weight. With two classes the weight is above 0.5 exactly where ``argmax``
+    would call the pixel dark, so the hard mask is the weight thresholded at
+    0.5; in between, the interpolated logits give a soft edge.
+
+    Args:
+        logits: Shape ``(N, C, h, w)`` at the letterboxed resolution, or smaller.
+        orig_hw: ``(H, W)`` of the image before letterboxing.
+        dark_class_id: Index of the dark class.
+        imgsz: Letterbox target the logits came from.
+
+    Returns:
+        weights: Shape ``(N, 1, H, W)``, float32.
+    """
+    new_h, new_w, top, bottom, left, right = letterbox_geometry(*orig_hw, imgsz)
+    letter_hw = (new_h + top + bottom, new_w + left + right)
+    x = logits.float()
+    if tuple(x.shape[-2:]) != letter_hw:
+        x = F.interpolate(x, size=letter_hw, mode="bilinear", align_corners=False)
+    x = x[..., top : top + new_h, left : left + new_w]
+    x = F.interpolate(x, size=orig_hw, mode="bilinear", align_corners=False)
+    return x.softmax(dim=1)[:, dark_class_id : dark_class_id + 1]
+
+
+def extract_dark_weights(images: torch.Tensor, model: YOLO) -> torch.Tensor:
+    """Run the high-bit-depth segmenter and return soft dark-region weights.
+
+    Everything stays on the caller's CUDA stream: the float letterbox, the
+    TensorRT engine and :func:`dark_weights_from_logits`. Nothing is copied to
+    the host, so this does not block the calling thread.
+
+    Args:
+        images: BT.709-encoded RGB, shape ``(N, 3, H, W)``, float in ``[0, 1]``, on CUDA;
+            the encoding the segmenter was trained on.
+        model: YOLO semantic model. Its checkpoint path selects the engine and its
+            names select the dark class.
+
+    Returns:
+        weights: Shape ``(N, 1, H, W)`` on the same device, 1 = dark.
+
+    Raises:
+        RuntimeError: ``images`` is not on CUDA.
+        FileNotFoundError: The matching ``.engine`` file is missing.
+    """
+    if images.device.type != "cuda":
+        raise RuntimeError("extract_dark_weights 需要 CUDA 上的 TensorRT engine。")
+    engine = _engine_for(model, images.device)
+    dark_class_id = resolve_dark_class_id(model)
+    orig_hw = (int(images.shape[-2]), int(images.shape[-1]))
+    letter = letterbox_gpu(images)
+    weights = []
+    for index in range(letter.shape[0]):
+        output = engine.infer(letter[index : index + 1])
+        weights.append(dark_weights_from_logits(output, orig_hw, dark_class_id))
+    return torch.cat(weights, dim=0)
 
 
 def extract_dark_masks(ldr_images: torch.Tensor, model: YOLO) -> torch.Tensor:
