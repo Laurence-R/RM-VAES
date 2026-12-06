@@ -15,7 +15,11 @@ pair (dark scenes fail more often, so dropping them would bias the brightness).
 
 ``denoise`` sweeps the guided filter's radius and ``eps`` on usable pairs,
 with the normal frame as the reference (it has noise too, about a seventh of
-the dark frame's, so every PSNR is a little low). With ``bm3d`` installed
+the dark frame's, so every PSNR is a little low). The noise parameters are the
+pipeline's (:func:`rmvaes.pipeline.estimate_noise_params`, the fast estimate);
+each pair also gets the PSNR at the current setting with the full estimate,
+for the comparison of #59. A frame without a reliable estimate stays noisy, as
+in the pipeline. With ``bm3d`` installed
 (``uv run --with bm3d``), BM3D in the same GAT domain gives an upper bound on
 the first ``--bm3d`` pairs.
 
@@ -39,11 +43,13 @@ import torch
 from rmvaes import config, pairs
 from rmvaes.datasets import manifest as lists
 from rmvaes.datasets.layout import IMAGE_SETS, LOD_NORMAL
-from rmvaes.denoise import denoise, gat, gat_inverse, noise_params
+from rmvaes.denoise import denoise, gat, gat_inverse
 from rmvaes.encoding import decode, encode
 from rmvaes.experiment import start_run
 from rmvaes.noise import estimate_image_noise
+from rmvaes.noise_gpu import estimate_noise_batch
 from rmvaes.paths import SPLITS_DIR
+from rmvaes.pipeline import _denoise, estimate_noise_params
 from rmvaes.unprocess import DEMOSAIC, Conditions, luminance_median, unprocess
 
 CHANNELS = ("R", "G", "B")
@@ -276,7 +282,7 @@ def psnr(x: np.ndarray, reference: np.ndarray, valid: np.ndarray) -> float:
 
 
 def sweep_pair(entry: dict[str, Any], bm3d: bool, data_root: Path, device: str) -> dict[str, Any]:
-    """PSNR of every ``(radius, eps)`` on one pair, with the single-frame noise parameters the pipeline would use.
+    """PSNR of every ``(radius, eps)`` on one pair, with the noise parameters the pipeline would use.
 
     Args:
         entry: Split-list entry of the dark frame.
@@ -285,8 +291,9 @@ def sweep_pair(entry: dict[str, Any], bm3d: bool, data_root: Path, device: str) 
         device: Torch device.
 
     Returns:
-        row: ``id``, ``noisy`` and ``r<radius>_e<eps>`` PSNRs (and ``bm3d``),
-        or ``skip`` / ``error``.
+        row: ``id``, ``noisy``, ``r<radius>_e<eps>`` and ``full`` PSNRs (and
+        ``bm3d``), ``invalid`` / ``invalid_full`` when that estimate is not
+        reliable, or ``skip`` / ``error``.
     """
     torch.set_num_threads(1)
     row: dict[str, Any] = {"id": entry["id"]}
@@ -295,15 +302,20 @@ def sweep_pair(entry: dict[str, Any], bm3d: bool, data_root: Path, device: str) 
         check, valid = pairs.check_pair(dark, normal)
         if not check.usable:
             return row | {"skip": True}
-        a, b = (t.to(device) for t in noise_params([estimate_image_noise(dark)]))
     except (FileNotFoundError, ValueError) as exc:
         return row | {"error": str(exc)}
     x = torch.from_numpy(dark).permute(2, 0, 1)[None].to(device)
-    row["noisy"] = psnr(dark, normal, valid)
+    noise = estimate_noise_params(x)
+    full = estimate_noise_params(x, estimate_noise_batch)
+    a, b, ok = noise.a, noise.b, bool(noise.valid[0])
+    row |= {"invalid": not ok, "invalid_full": not bool(full.valid[0]), "noisy": psnr(dark, normal, valid)}
     for radius, eps in itertools.product(RADII, EPSS):
-        out = denoise(x, a, b, radius=radius, eps=eps)[0].permute(1, 2, 0).cpu().numpy()
+        out = denoise(x, a, b, radius=radius, eps=eps)[0].permute(1, 2, 0).cpu().numpy() if ok else dark
         row[f"r{radius}_e{eps:g}"] = psnr(out, normal, valid)
-    if bm3d:
+    row["full"] = psnr(_denoise(x, full)[0].permute(1, 2, 0).cpu().numpy(), normal, valid)
+    for c, channel in enumerate(CHANNELS):
+        row[f"a_{channel}"], row[f"a_full_{channel}"] = float(a[0, c]), float(full.a[0, c])
+    if bm3d and ok:
         import bm3d as bm3d_module
 
         stable = gat(x, a, b)[0].permute(1, 2, 0).cpu().numpy().astype(np.float64)
@@ -318,20 +330,33 @@ def run_denoise(args: argparse.Namespace, entries: list[dict[str, Any]], split_l
         entries = [entries[i] for i in np.linspace(0, len(entries) - 1, args.limit).round().astype(int)]
     cfg = {"command": "denoise", "split": "train", "pairs": len(entries), "limit": args.limit, "radii": list(RADII),
            "eps": list(EPSS), "bm3d": args.bm3d, "reference": "RAW_normal", "psnr_domain": "encoded",
-           "current": {"radius": config.DENOISE_RADIUS, "eps": config.DENOISE_EPS}}
+           "current": {"radius": config.DENOISE_RADIUS, "eps": config.DENOISE_EPS},
+           "estimate": {"pipeline": "estimate_noise_fast", "stride": config.NOISE_STRIDE, "compared": "estimate_noise_batch"}}
     with start_run(name=args.name or "lod-pairs-denoise", experiment="pairs", config=cfg, files={"split": split_list}) as run:
         flags = [i < args.bm3d for i in range(len(entries))]
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
             rows = list(pool.map(partial(sweep_pair, data_root=Path(args.data_root), device=args.device), entries, flags, chunksize=2))
         good = [r for r in rows if "noisy" in r]
         keys = ["noisy"] + [f"r{r}_e{e:g}" for r, e in itertools.product(RADII, EPSS)]
+        current = f"r{config.DENOISE_RADIUS}_e{config.DENOISE_EPS:g}"
         overall: dict[str, float] = {"pairs": len(rows), "measured": len(good)}
         overall |= {f"psnr_{k}": float(np.mean([r[k] for r in good])) for k in keys}
+        gain = np.array([r[current] - r["full"] for r in good])
+        overall |= {
+            "psnr_full": float(np.mean([r["full"] for r in good])),
+            "fast_minus_full_mean": float(gain.mean()),
+            "fast_minus_full_p5": float(np.percentile(gain, 5)),
+            "fast_better_share": float(np.mean(gain > 0)),
+            "invalid": float(sum(r["invalid"] for r in good)),
+            "invalid_full": float(sum(r["invalid_full"] for r in good)),
+        }
+        for channel in CHANNELS:
+            ratio = [r[f"a_{channel}"] / r[f"a_full_{channel}"] for r in good if not r["invalid"] and r[f"a_full_{channel}"] > 0]
+            overall[f"a_fast_over_full_{channel}_median"] = float(np.median(ratio))
         with_bm3d = [r for r in good if "bm3d" in r]
         if with_bm3d:
             overall["bm3d_pairs"] = len(with_bm3d)
             overall["psnr_bm3d"] = float(np.mean([r["bm3d"] for r in with_bm3d]))
-            current = f"r{config.DENOISE_RADIUS}_e{config.DENOISE_EPS:g}"
             overall["psnr_current_on_bm3d_pairs"] = float(np.mean([r[current] for r in with_bm3d]))
         run.log_metrics("train-pairs", overall=overall)
         with open(run.path / "sweep.csv", "w", newline="", encoding="utf-8") as handle:
@@ -341,6 +366,9 @@ def run_denoise(args: argparse.Namespace, entries: list[dict[str, Any]], split_l
         best = max(keys[1:], key=lambda k: overall[f"psnr_{k}"])
         print(f"配對 {len(rows)} 組，量測 {len(good)} 組；未降噪 {overall['psnr_noisy']:.2f} dB，"
               f"最佳 {best} {overall[f'psnr_{best}']:.2f} dB")
+        print(f"目前設定 {current}：便宜估計 {overall[f'psnr_{current}']:.2f} dB，完整估計 {overall['psnr_full']:.2f} dB，"
+              f"差 {overall['fast_minus_full_mean']:+.3f} dB（{overall['fast_better_share']:.0%} 的配對較好）；"
+              f"不可信而未降噪：便宜 {overall['invalid']:.0f} 張、完整 {overall['invalid_full']:.0f} 張")
         print("PSNR（列：半徑，欄：eps " + " ".join(f"{e:g}" for e in EPSS) + "）")
         for radius in RADII:
             print(f"  r={radius} " + " ".join(f"{overall[f'psnr_r{radius}_e{e:g}']:6.2f}" for e in EPSS))

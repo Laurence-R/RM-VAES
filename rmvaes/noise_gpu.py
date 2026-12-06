@@ -1,6 +1,14 @@
-"""Batched torch port of :func:`rmvaes.noise.estimate_image_noise`, for the live pipeline.
+"""Batched torch ports of :func:`rmvaes.noise.estimate_image_noise`.
 
-The numpy estimator takes about 630 ms on a 1200×800 frame. Here the per-pixel
+:func:`estimate_noise_fast` is what the live pipeline runs (#59): every second
+residual in each direction and the median absolute deviation of each bin, the
+numpy estimator with ``statistic="mad", stride=NOISE_STRIDE``. All channels of
+the batch are handled at once by a few sorts, and the bins reach the host in
+one copy, where :func:`rmvaes.noise.fit_line` fits the lines.
+
+:func:`estimate_noise_batch` is the full estimate (every residual, iterated
+sigma clipping), about 40 ms a frame. The numpy estimator takes about 630 ms
+on a 1200×800 frame. Here the per-pixel
 work (box mean, residual, saturation test, binning, sigma-clipped variances)
 runs as tensor operations on the frame's device; only the 16 bins per channel
 go to the CPU, where :func:`rmvaes.noise.fit_line` fits the line as before. The
@@ -25,7 +33,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from rmvaes.config import NOISE_BINS, NOISE_CLIP_SIGMA, NOISE_MIN_COUNT, NOISE_WINDOW
+from rmvaes.config import NOISE_BINS, NOISE_CLIP_SIGMA, NOISE_MIN_COUNT, NOISE_STRIDE, NOISE_WINDOW
 from rmvaes.noise import _MAD_TO_STD, NoiseFit, fit_line
 
 _CLIP_PASSES = 10
@@ -44,38 +52,44 @@ def _mirror_pad(x: torch.Tensor, pad: int) -> torch.Tensor:
         padded: Shape ``(N, C, H + 2 pad, W + 2 pad)``.
     """
     height, width = x.shape[-2:]
-    rows = torch.cat(
-        [torch.arange(pad - 1, -1, -1), torch.arange(height), torch.arange(height - 1, height - 1 - pad, -1)]
-    ).to(x.device)
-    cols = torch.cat(
-        [torch.arange(pad - 1, -1, -1), torch.arange(width), torch.arange(width - 1, width - 1 - pad, -1)]
-    ).to(x.device)
-    return x.index_select(-2, rows).index_select(-1, cols)
+
+    def indices(size: int) -> torch.Tensor:
+        # Built on the device: a host tensor copied over would make the host wait.
+        index = torch.arange(-pad, size + pad, device=x.device)
+        return torch.where(index < 0, -1 - index, torch.where(index >= size, 2 * size - 1 - index, index))
+
+    return x.index_select(-2, indices(height)).index_select(-1, indices(width))
 
 
-def box_residual_batch(linear: torch.Tensor, window: int = NOISE_WINDOW) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def box_residual_batch(
+    linear: torch.Tensor, window: int = NOISE_WINDOW, stride: int = 1
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Box mean, scaled residual and usable-pixel mask of a batch.
 
     Args:
         linear: Linear images, shape ``(N, C, H, W)``, in ``[0, 1]``.
         window: Odd box size.
+        stride: Only at every ``stride``-th pixel in each direction, from the
+            top-left one; the box still averages every pixel.
 
     Returns:
-        mean: Box mean, same shape, float32.
+        mean: Box mean, shape ``(N, C, ceil(H / stride), ceil(W / stride))``, float32.
         residual: ``(x - mean) / sqrt(1 - 1 / window**2)``, same shape.
         usable: Boolean, same shape: the window touches no saturated pixel.
 
     Raises:
-        ValueError: ``window`` is not an odd number above 1.
+        ValueError: ``window`` is not an odd number above 1, or ``stride`` is below 1.
     """
     if window < 3 or window % 2 == 0:
         raise ValueError(f"window 必須是大於 1 的奇數：{window}")
+    if stride < 1:
+        raise ValueError(f"stride 至少是 1：{stride}")
     x = linear.float()
     pad = window // 2
-    mean = F.avg_pool2d(_mirror_pad(x, pad), window, stride=1)
+    mean = F.avg_pool2d(_mirror_pad(x, pad), window, stride=stride)
     saturated = (x >= 1).float()
-    usable = F.max_pool2d(_mirror_pad(saturated, pad), window, stride=1) == 0
-    residual = (x - mean) / math.sqrt(1 - 1 / window**2)
+    usable = F.max_pool2d(_mirror_pad(saturated, pad), window, stride=stride) == 0
+    residual = (x[..., ::stride, ::stride] - mean) / math.sqrt(1 - 1 / window**2)
     return mean, residual, usable
 
 
@@ -266,8 +280,183 @@ def estimate_noise_batch(
         offset += size
         if n in failed:
             continue
-        a, b, r2, kept = fit_line(m, v, k)
-        predicted = np.maximum(a * m[kept] + b, 1e-30)
-        error = float(np.median(np.abs(v[kept] - predicted) / predicted))
-        fits[n][c] = NoiseFit(a=a, b=b, r2=r2, error=error, means=m, variances=v, counts=k, kept=kept)
+        fits[n][c] = _fit(m, v, k)
     return [None if n in failed else row for n, row in enumerate(fits)]  # type: ignore[misc]
+
+
+def _fit(means: np.ndarray, variances: np.ndarray, counts: np.ndarray) -> NoiseFit:
+    """Fit the line through one channel's bins, as :func:`rmvaes.noise.estimate_noise` does.
+
+    Args:
+        means: Bin means.
+        variances: Bin variances.
+        counts: Bin sizes, int64.
+
+    Returns:
+        fit: The channel's noise model.
+    """
+    a, b, r2, kept = fit_line(means, variances, counts)
+    predicted = np.maximum(a * means[kept] + b, 1e-30)
+    error = float(np.median(np.abs(variances[kept] - predicted) / predicted))
+    return NoiseFit(a=a, b=b, r2=r2, error=error, means=means, variances=variances, counts=counts, kept=kept)
+
+
+_SIGN = 1 << 31
+_LOW = (1 << 32) - 1
+
+
+def _segment_keys(segment: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
+    """Pack a segment id and a float32 value into an int64 that sorts by segment, then value.
+
+    The value's bits are mapped to an unsigned integer of the same order (set
+    the sign bit of non-negative floats, flip every bit of negative ones).
+
+    Args:
+        segment: Non-negative integer ids.
+        values: Same shape, any float dtype; rounded to float32.
+
+    Returns:
+        keys: Same shape, int64.
+    """
+    bits = values.float().view(torch.int32).long() & _LOW
+    ordered = torch.where(bits >= _SIGN, bits ^ _LOW, bits | _SIGN)
+    return (segment.long() << 32) | ordered
+
+
+def _key_values(keys: torch.Tensor) -> torch.Tensor:
+    """The float32 values packed by :func:`_segment_keys`, as float64."""
+    ordered = keys & _LOW
+    bits = torch.where(ordered >= _SIGN, ordered ^ _SIGN, ordered ^ _LOW)
+    bits = torch.where(bits >= _SIGN, bits - (1 << 32), bits)
+    return bits.int().view(torch.float32).double()
+
+
+def _segment_medians(keys: torch.Tensor, offsets: torch.Tensor, sizes: torch.Tensor) -> torch.Tensor:
+    """Median of each segment of sorted keys, interpolated like ``np.median``.
+
+    Args:
+        keys: Shape ``(R, L)``, sorted along rows; segment ``k`` of row ``r``
+            fills ``offsets[r, k]`` up to ``offsets[r, k] + sizes[r, k]``.
+        offsets: Shape ``(R, K)``.
+        sizes: Shape ``(R, K)``. An empty segment gets a meaningless value.
+
+    Returns:
+        medians: Shape ``(R, K)``, float64.
+    """
+    position = (offsets + (sizes - 1).clamp_min(0) / 2).clamp(max=keys.shape[1] - 1)
+    below = position.floor().long()
+    above = position.ceil().long()
+    low = _key_values(keys.gather(1, below))
+    return low + (_key_values(keys.gather(1, above)) - low) * (position - below)
+
+
+def _bin_statistics(
+    linear: torch.Tensor, window: int, bins: int, stride: int
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Mean, MAD variance and size of every bin of every channel, on the device.
+
+    The bins are those of :func:`_channel_bins`, found for all rows at once:
+    one sort of the box means, then ``searchsorted`` for the percentiles and
+    the edges. Each bin's median and MAD come from sorting ``(bin, value)``
+    keys, so the bins of a row lie one after another, each in order.
+
+    Args:
+        linear: Shape ``(N, C, H, W)``.
+        window: Box size of the residual.
+        bins: Number of bins.
+        stride: Residual sampling step.
+
+    Returns:
+        means: Shape ``(N * C, bins)``, float64.
+        variances: Same shape, ``(1.4826 * MAD)**2``.
+        sizes: Same shape, int64.
+        usable: Shape ``(N * C,)``, usable residuals of each row.
+    """
+    rows = linear.shape[0] * linear.shape[1]
+    mean, residual, usable = box_residual_batch(linear, window, stride)
+    usable = usable.reshape(rows, -1)
+    length = usable.shape[1]
+    sorted_means, order = torch.where(usable, mean.reshape(rows, -1), torch.inf).sort(dim=1)
+    m = sorted_means.double()
+    count = usable.sum(dim=1)
+
+    last = (count - 1).clamp_min(0)[:, None]
+    span = torch.tensor([[0.01, 0.99]], dtype=m.dtype, device=m.device)
+    low_high = _interpolate(m, (last * span).clamp(max=length - 1))
+    first = torch.searchsorted(m, low_high[:, :1].contiguous(), right=False)
+    inner = torch.searchsorted(m, low_high[:, 1:].contiguous(), right=True) - first
+    steps = torch.linspace(0, 1, bins + 1, dtype=m.dtype, device=m.device)[None, :]
+    edges = _interpolate(m, (first + (inner - 1).clamp_min(0) * steps).clamp(max=length - 1))
+    bounds = torch.searchsorted(m, edges.contiguous(), right=False)
+    start, stop = bounds[:, :-1], bounds[:, 1:]
+    sizes = stop - start
+
+    position = torch.arange(length, device=m.device).expand(rows, length).contiguous()
+    segment = torch.searchsorted(start.contiguous(), position, right=True) - 1
+    inside = (segment >= 0) & (position < stop[:, -1:])
+    segment = torch.where(inside, segment, bins)
+    sums = torch.cat([m.new_zeros(rows, 1), torch.where(inside, m, 0).cumsum(dim=1)], dim=1)
+    means = (sums.gather(1, stop) - sums.gather(1, start)) / sizes.clamp_min(1)
+
+    # Values outside every bin carry id ``bins`` and sort after the bins.
+    offsets = start - start[:, :1]
+    keys, _ = _segment_keys(segment, residual.reshape(rows, -1).gather(1, order)).sort(dim=1)
+    centers = _segment_medians(keys, offsets, sizes)
+    ids = keys >> 32
+    padded = torch.cat([centers, centers.new_zeros(rows, 1)], dim=1)
+    deviation = (_key_values(keys) - padded.gather(1, ids)).abs()
+    keys, _ = _segment_keys(ids, deviation).sort(dim=1)
+    variances = (_MAD_TO_STD * _segment_medians(keys, offsets, sizes)) ** 2
+    return means, variances, sizes, count
+
+
+def estimate_noise_fast(
+    linear: torch.Tensor,
+    window: int = NOISE_WINDOW,
+    bins: int = NOISE_BINS,
+    min_count: int = NOISE_MIN_COUNT,
+    stride: int = NOISE_STRIDE,
+) -> list[list[NoiseFit] | None]:
+    """The pipeline's noise estimate: MAD of every ``stride``-th residual, all channels at once.
+
+    Equals :func:`rmvaes.noise.estimate_image_noise` with ``statistic="mad"``
+    and the same ``stride``, to rounding (residuals are float32 here). The
+    host waits once, for the bins.
+
+    Args:
+        linear: Linear images, shape ``(N, C, H, W)``, in ``[0, 1]``, on any device.
+        window: Box size of the residual.
+        bins: Number of intensity bins.
+        min_count: Smallest bin that is kept, in full-resolution pixels (a bin
+            needs ``min_count // stride**2`` residuals).
+        stride: Residual sampling step in each direction.
+
+    Returns:
+        fits: As :func:`estimate_noise_batch`.
+
+    Raises:
+        ValueError: ``linear`` is not 4-D.
+    """
+    if linear.ndim != 4:
+        raise ValueError(f"需要 (N, C, H, W) 影像，收到形狀 {tuple(linear.shape)}")
+    images, channels = linear.shape[:2]
+    pixels = math.ceil(linear.shape[2] / stride) * math.ceil(linear.shape[3] / stride) * channels
+    step = max(1, _CHUNK_ELEMENTS // pixels)
+    parts = [_bin_statistics(linear[i : i + step], window, bins, stride) for i in range(0, images, step)]
+    means, variances, sizes, count = (torch.cat(column) for column in zip(*parts))
+    host = torch.stack([means, variances, sizes.double(), count.double()[:, None].expand_as(means)]).cpu().numpy()
+    least = max(1, min_count // stride**2)
+
+    fits: list[list[NoiseFit] | None] = []
+    for n in range(images):
+        row: list[NoiseFit] | None = []
+        for c in range(channels):
+            m, v, k, usable = host[:, n * channels + c]
+            k = k.astype(np.int64)
+            keep = k >= least
+            if usable[0] < 2 * least or keep.sum() < 2:
+                row = None
+                break
+            row.append(_fit(m[keep], v[keep], k[keep]))
+        fits.append(row)
+    return fits

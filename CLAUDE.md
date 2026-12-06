@@ -26,13 +26,13 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 
 | 位置 | 內容 |
 | --- | --- |
-| `rmvaes/pipeline.py` | `process_batch(hdr, model, noise=None)` 是唯一入口；輸入 `(N, 3, H, W)` 的 BT.709 編碼 RGB `[0, 1]`（`RAW_dark / 65535`），`.fused` 是同樣編碼的高位元輸出，`.noise` 可傳回 `noise=` 重用 |
+| `rmvaes/pipeline.py` | `process_batch(hdr, model, noise=None, denoise=True)` 是唯一入口；輸入 `(N, 3, H, W)` 的 BT.709 編碼 RGB `[0, 1]`（`RAW_dark / 65535`），`.fused` 是同樣編碼的高位元輸出，`.noise` 可傳回 `noise=` 重用；`denoise=False` 跳過雜訊估計與降噪（#59 的消融） |
 | `rmvaes/config.py`、`paths.py` | 超參數只放 `config.py`；路徑只透過 `paths.py`（`REPO_ROOT`、`resolve_repo_path`） |
 | `rmvaes/segmenter.py`、`enhance.py`、`io.py` | 分割推論（新管線用 `extract_dark_weights`：float letterbox、軟權重；`extract_dark_masks` 是舊的 8-bit 路徑）、融合、讀寫（`save_hbd_images` 存 16-bit PNG） |
 | `rmvaes/tonemap.py` | Linear 與 Reinhard，只有 IMP2026 版本與對照方法用 |
 | `rmvaes/encoding.py` | LOD `RAW_dark` 的 LibRaw 色調曲線（`decode()` 還原成線性值） |
-| `rmvaes/noise.py` | 單張影像的 Poisson-Gaussian 雜訊估計（純函式，逐通道 `(a, b)`；numpy 參考實作） |
-| `rmvaes/noise_gpu.py` | 同一個估計的批次 torch 版（`estimate_noise_batch`），管線使用；和 numpy 版相同到四捨五入，`tests/test_noise_gpu.py` 對照 |
+| `rmvaes/noise.py` | 單張影像的 Poisson-Gaussian 雜訊估計（純函式，逐通道 `(a, b)`；numpy 參考實作；`statistic="mad"`、`stride` 是管線便宜估計的參考） |
+| `rmvaes/noise_gpu.py` | 批次 torch 版：`estimate_noise_fast`（管線用：隔點取樣、每組 MAD，整批一次同步）與 `estimate_noise_batch`（完整估計，對照用）；都和 numpy 版相同到四捨五入，`tests/test_noise_gpu.py` 對照 |
 | `rmvaes/unprocess.py` | 逆向 ISP：sRGB 照片 → LOD `RAW_dark` 的線性空間（Canon 5D IV 色彩矩陣、去白平衡、感測器解析度的 Bayer 雜訊、像 AHD 的方向式去馬賽克、LOD 的 5.6 倍縮小）。借用的條件由 `scripts/lod_pairs.py` 從 normal 配對量；`measure_conditions()` 是單張影像的舊方法，紋理讓 `a` 高估約一倍 |
 | `rmvaes/pairs.py` | LOD 暗圖／亮圖配對（亮圖編號 = 暗圖 − 1，只用 train）：對齊與移動遮罩、扣掉紋理的真實雜訊、校正 Bayer 域的 `a`、從相機 JPEG 量白平衡 |
 | `rmvaes/denoise.py` | 線性 RGB 的降噪：GAT → guided filter → 精確無偏反 GAT，逐張逐通道的 `(a, b)`；`noise_params()` 把 `noise.py` 的擬合轉成參數 |
@@ -47,7 +47,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 
 管線實作上要知道的事：
 
-- 還原線性、雜訊估計、降噪在呼叫端的 stream 上；之後分兩條 stream：分割分支（編碼 → float letterbox → TensorRT → 雙線性還原 → softmax）用私有 `MemPool`，CLAHE 分支用另一條。兩支都不做 host 同步，所以都從主執行緒排入，不需要 worker 執行緒；共用 pool 會讓兩條 stream 互相等待。雜訊估計每張要一次 host 同步（約 46 ms），重用 `noise=` 時牆鐘約 10 ms。`_process_batch_sequential` 是單 stream 的數值參考實作。
+- 還原線性、雜訊估計、降噪在呼叫端的 stream 上；之後分兩條 stream：分割分支（編碼 → float letterbox → TensorRT → 雙線性還原 → softmax）用私有 `MemPool`，CLAHE 分支用另一條。兩支都不做 host 同步，所以都從主執行緒排入，不需要 worker 執行緒；共用 pool 會讓兩條 stream 互相等待。雜訊估計每批要一次 host 同步，直線擬合在 CPU 上（便宜估計每張約 6 ms）；每張估雜訊時牆鐘約 15 ms，重用 `noise=` 時約 8 ms，`denoise=False` 約 5 ms。`_process_batch_sequential` 是單 stream 的數值參考實作。
 - 分割 engine 由 `scripts/export_engine.py [--weights <pt>]` 產生在 `.pt` 旁邊（dynamic、FP16），**輸出 logits**，先還原再 argmax / softmax，才和 `YOLO.predict()` 一致。engine 綁定編譯它的 GPU；regression 與 GPU 測試要兩個 engine（HBD 與舊模型）。
 - **HBD 分割模型要 float 輸入。** 舊的 `_letterbox_one` 先轉 uint8，只給舊模型用；HBD 模型走 `letterbox_gpu`。
 - **IMP2026 版本對輸入曝光敏感。** 8-bit CLAHE（256 格直方圖）與遮罩分支（先 min-max）的結果取決於輸入在 `[0, 1]` 裡怎麼分布；輸入太暗時 CLAHE 輸出會變成常數。LOD 的 16-bit RAW 除以 65535 分布得夠開。
