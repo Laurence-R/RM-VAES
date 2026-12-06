@@ -22,6 +22,8 @@
 
 看板：<https://github.com/users/Laurence-R/projects/3>。issue #36–#46 的依賴畫在 FigJam「路線圖」。#42（HBD 暗區分割）、#43（整合新管線）已完成。2026-12-06 和教授討論後，新增三個因素的消融（2026-12-07 定案為 2 × 2 × 2 全因子，見決策紀錄）：#57 物體保護（不保護 vs YOLO-seg）、#58 暗區（HBD 分割模型 vs Otsu）、#59 降噪（不降噪 vs 降噪〔便宜估計〕）。順序：#59 的便宜雜訊估計與不降噪選項、#57 的保護選項已完成（見決策紀錄），消融等偵測器；接著 #58 加 Otsu 選項；同時做 #44（HBD 偵測器）；三個選項都有、偵測器能訓練之後跑 8 個組合，依結果定最終架構。#45（對照方法）可以並行。降噪參數已在 train 配對上依 PSNR 調過（#52），#40 的高位元 CLAHE 還沒調；兩者都要依偵測結果在 val 上再調，等 #44 有偵測器之後做。TensorRT engine 改用 CUDA graph 可以明顯降低延遲（已知問題 11），消融之後再決定要不要做。
 
+HBD 偵測器（#44）能訓練了，第一個是 C1（見實驗數字）。100 個 epoch 還沒收斂，消融開始前要先決定：每個組合訓練多久（第 30 個 epoch 只有最終 mAP50-95 的 57%）、要不要先用第二個 seed 量訓練本身的變異。
+
 ## 已知問題
 
 1. **雜訊估計的已知偏差（#38）。** 去馬賽克讓相鄰像素相關，模擬的雙線性去馬賽克下估計值低 5–10%。安靜的影像紋理占比高，`a` 會偏高：用 normal 配對扣掉紋理後量到，單張估計的 `a` 是真實值的 G 1.50 倍、B 1.41 倍（中位數，p90 到 2.5 倍）；R 反而是 0.81 倍，截 0 把暗的 R 通道壓平了（#52）。降噪參數是用這些單張估計值調的，所以已經把偏差吸收進去。1,600 張 train 裡 `a ≤ 0` 的有 R 37 張、G 9 張、B 2 張：這些是增益低的影像，變異數幾乎不隨亮度變化。降噪（#39）對這些通道改用常數變異數（擬合用到的各組變異數的中位數），見 `rmvaes.denoise.noise_params`。
@@ -143,6 +145,22 @@ FP32 engine 與靜態 448×640 engine 也是 0.613，所以差異來自 head，�
 | 不降噪 | 5.0 / 5.7 | 15.1 / 25.8 | 7.2 / 12.4 |
 
 每張估雜訊時保護只多 3 ms，是因為雜訊估計的 host 同步讓 CPU 先排完其他分支；另外兩種情況保護分支幾乎全部加在牆鐘上（已知問題 11）。峰值顯存多約 120 MB。
+
+### HBD 偵測器 C1（#44，`runs/2026-12-07-detection-data-c1`、`runs/2026-12-07-detector-c1`，LOD val）
+
+資料：`scripts/make_detection_data.py` 用管線預設（分割模型、便宜估計降噪、不保護）處理 LOD train 1,600 張（7,142 個框）與 val 200 張（909 個框），存成 16-bit PNG；train 有 5 張估不出雜訊而不降噪。LOD 的標註有 5 張影像帶重複的框，ultralytics 會去掉。
+
+訓練：`scripts/train_detector.py`，ultralytics-hbd，YOLO26n 從頭訓練，100 epoch、batch 32、640、patience 15、seed 0，只做幾何增強（水平翻轉、mosaic、縮放、平移、±5° 旋轉）。RTX 5070 Laptop 上 1.77 小時（每個 epoch 約 64 秒，DataLoader 1 個 worker，GPU 使用率低，瓶頸在讀 16-bit PNG）。
+
+| val | mAP50 | mAP50-95 | P | R |
+| --- | ---: | ---: | ---: | ---: |
+| 最佳（第 100 個 epoch） | 0.582 | 0.314 | 0.641 | 0.554 |
+
+各類 AP50：car 0.756、bus 0.633、bicycle 0.592、motorbike 0.587、tvmonitor 0.564、chair 0.557、diningtable 0.492、bottle 0.470。
+
+學習曲線（val mAP50-95）：第 10 個 epoch 0.066、20 0.136、30 0.180、40 0.205、50 0.246、60 0.271、70 0.294、80 0.295、90 0.307、100 0.314。最佳就是最後一個 epoch，還沒收斂。
+
+這個數字不能和 README 的 IMP2026 表格直接比：切分不同（這裡是定案的 LOD 清單、只在 val 上量），輸入也不同（16-bit vs 8-bit）。
 
 （新的結果記在這裡，不覆蓋 README 的論文表格。）
 
@@ -318,6 +336,7 @@ FP32 engine 與靜態 448×640 engine 也是 0.613，所以差異來自 head，�
 
 | 日期 | 決策 | 理由 |
 | --- | --- | --- |
+| 2026-12-07 | **HBD 偵測器的訓練流程**（#44）：`scripts/make_detection_data.py` 用一個組合的管線選項處理 LOD train / val（不產生 test），存成 16-bit PNG 與 YOLO 標註；`scripts/train_detector.py` 在 ultralytics-hbd 上從頭訓練 YOLO26n（100 epoch、batch 32、640、patience 15、seed 0、optimizer 交給 ultralytics），只做幾何增強，HSV 抖動設為 0；在 val 上選 epoch，另外記下第 30 個 epoch 的 val。訓練在獨立的 git worktree 裡跑，log 寫在 worktree 外 | 沿用 IMP2026 的偵測設定，結果才能和論文的做法對照；顏色與亮度是前處理要處理的條件，所以不做光度增強（2026-12-05）。test 留到最後。worktree 讓訓練期間可以在主目錄切分支開發：Windows 的 DataLoader worker 會重新 import 訓練腳本，腳本在訓練中消失會讓最後的評估失敗；log 放在 worktree 裡會被算成未追蹤檔案，run 會被標成 dirty |
 | 2026-12-07 | **物體保護做成管線選項**（#57）：`rmvaes.protector`。<br>• COCO 預訓練的 YOLO26n-seg；`export_engine.py --protector` 匯出 end2end（`nms=False`）的 FP16 TensorRT engine，輸出依信心排序的 300 個候選與 prototype。<br>• 輸入和暗區分割相同：降噪後 BT.709 編碼、float letterbox。<br>• 前 64 個候選（`config.PROTECT_MAX_OBJECTS`）的遮罩 logit 在 letterbox 解析度裁到各自的框，信心 > 0.1（`config.PROTECT_CONF`）的取最大值，去掉補邊、雙線性還原，M = sigmoid（軟遮罩，不外擴）。<br>• 第三條 stream、私有 MemPool，等暗區分支編碼完成的 event；融合用 W' = W × (1 − M)。<br>• 不給 protector 時輸出逐位元不變。 | 初步結果（issue #57）：直接用編碼後的影像召回最好，提亮、白平衡沒有幫助，所以和暗區分割共用輸入。end2end 不需要 NMS，整條分支沒有 host 同步，才能和其他分支平行。一對多 head 加 GPU 上的快速 NMS 召回高 1.8 點（0.631 對 0.613），但要多一段解碼與 NMS；先用 end2end，若消融顯示保護有用再比較（見實驗數字）。val 上一張影像通過 0.1 的候選最多 30 個，64 個足夠。在 prototype 解析度裁框會讓框邊少一條（和 ultralytics 的遮罩 IoU 0.854），改在 letterbox 解析度裁之後是 0.977–0.997。信心門檻低是因為保護重召回，誤保護的代價只是那塊不做 CLAHE。issue 原本寫「外擴並軟化」：sigmoid 本身是軟的，沒有外擴，消融後再看要不要加 |
 | 2026-12-07 | **管線改用便宜的雜訊估計，並加上不降噪選項**（#59）：<br>• `rmvaes.noise_gpu.estimate_noise_fast`：每個方向隔一點取樣（`config.NOISE_STRIDE = 2`，box mean 仍用全部像素），每組的變異數改成 MAD（`(1.4826·MAD)²`，中心取中位數）。整批所有通道一起排序，只同步一次；分組、直線擬合、不可信通道的處理不變。<br>• numpy 參考是 `rmvaes.noise.estimate_noise(statistic="mad", stride=2)`，測試對照到四捨五入；完整估計 `estimate_noise_batch` 保留作對照。<br>• `process_batch(denoise=False)`、`run_pipeline.py --no-denoise`、`benchmark.py --no-denoise` 跳過雜訊估計與降噪。<br>• 管線輸出因此改變：regression 只有新管線的輸出不同（最大絕對差 0.12），IMP2026 與 `linear`、`reinhard` 相同 | 逐張完整估計（46 ms）是新管線的主要開銷（教授意見）。在 134 組 train 配對上，降噪後 PSNR 便宜估計 27.82 dB、完整估計 27.64 dB（88% 的配對較好），r = 2、ε = 1 仍是最佳。雜訊估計從 45.9 降到 6.3 ms，整條管線 56.6 → 15.1 ms。<br>之前否決隔點取樣是看 `a` 的誤差（p95 21%），但完整估計本身就因紋理把 `a` 高估約 1.4 倍（已知問題 1），該看的是降噪品質。MAD 在 R、G 上比截尾變異數低約 10%，降噪較輕，結果反而比較接近亮圖。殘差在每組裡偏斜（中位數約 −0.3σ），所以 MAD 的中心不能當成 0（那樣會高估 15–30%）。<br>代價：三個通道都不可信而不降噪的影像，134 組裡從 1 張變 3 張。比過的變體見實驗數字 |
 | 2026-12-07 | **消融改為全因子，取代同日「只比兩個組合」的設計**：三個因素各兩種（W：HBD 分割模型 ／ Otsu；降噪：便宜估計 ／ 不降噪；保護：不保護 ／ YOLO-seg），2 × 2 × 2 = 8 個組合 C1–C8，C1 是目前管線（分割模型、便宜估計降噪、不保護）。每個組合各訓練一個偵測器，先短訓練（約 30 epoch）篩選，入選的再完整訓練。各因素看主效果（另外兩個因素四種情況的平均差）與交互作用。變體範圍不變：不做 W = 1、W = 0、逐張完整估計、偵測框保護。#59 的便宜雜訊估計最先做 | 使用者的判斷：因素之間可能有交互作用，例如不降噪時暗區雜訊多，YOLO-seg 的召回率可能下降，保護的效果跟著改變；Otsu + 不降噪 + YOLO-seg 也可能是最好的組合。一次只改一個因素看不到這些組合。全因子的主效果是在四種情況下平均，比只在參考組合上比一次穩定。8 個組合完整訓練太久，所以沿用短訓練篩選 |
