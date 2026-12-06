@@ -26,7 +26,7 @@ import torch
 from ultralytics import YOLO
 
 from rmvaes.clahe import clahe_hbd
-from rmvaes.denoise import denoise, noise_params
+from rmvaes.denoise import denoise, noise_params, reliable
 from rmvaes.encoding import decode_tensor, encode_tensor
 from rmvaes.enhance import fuse_hdr_gpu
 from rmvaes.noise import NoiseFit
@@ -91,12 +91,15 @@ def estimate_noise_params(linear: torch.Tensor) -> NoiseParams:
 
     Returns:
         noise: Parameters on ``linear``'s device. Images whose noise cannot be
-            estimated get ``valid = False`` and harmless placeholder values.
+            estimated, or where no channel's fit is reliable, get
+            ``valid = False`` and harmless placeholder values. Unreliable
+            channels of the other images borrow from the reliable ones
+            (:func:`rmvaes.denoise.noise_params`).
     """
     fits = estimate_noise_batch(linear)
-    valid = [image is not None for image in fits]
+    valid = [image is not None and any(reliable(fit) for fit in image) for image in fits]
     placeholder = _placeholder_fits(linear.shape[1])
-    a, b = noise_params([image if image is not None else placeholder for image in fits])
+    a, b = noise_params([image if ok else placeholder for image, ok in zip(fits, valid)])
     device = linear.device
     return NoiseParams(a.to(device), b.to(device), torch.tensor(valid, device=device))
 

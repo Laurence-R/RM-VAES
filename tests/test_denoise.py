@@ -4,7 +4,17 @@ import numpy as np
 import pytest
 import torch
 
-from rmvaes.denoise import D_FLOOR, box_mean, denoise, denoise_image, gat, gat_inverse, guided_filter, noise_params
+from rmvaes.denoise import (
+    D_FLOOR,
+    box_mean,
+    denoise,
+    denoise_image,
+    gat,
+    gat_inverse,
+    guided_filter,
+    noise_params,
+    reliable,
+)
 from rmvaes.noise import NoiseFit
 
 
@@ -208,3 +218,29 @@ def test_denoise_image_estimates_the_noise_and_reduces_it():
     assert np.abs(restored - clean).mean() < 0.5 * np.abs(noisy - clean).mean()
     with pytest.raises(ValueError):
         denoise_image(noisy[:20, :20])
+
+
+def _graded_fit(a: float, b: float, error: float) -> NoiseFit:
+    one = np.ones(3)
+    return NoiseFit(a=a, b=b, r2=1.0, error=error, means=one, variances=one * 1e-4, counts=one, kept=one > 0)
+
+
+def test_unreliable_channel_borrows_from_the_reliable_ones():
+    fits = [[_graded_fit(5e-8, 4e-8, 0.44), _graded_fit(0.003, -1e-5, 0.04), _graded_fit(0.004, -2e-5, 0.07)]]
+    a, b = noise_params(fits)
+    assert a[0].tolist() == pytest.approx([0.0035, 0.003, 0.004])
+    assert b[0].tolist() == pytest.approx([-1.5e-5, -1e-5, -2e-5])
+    assert not reliable(_graded_fit(0.01, 0.0, float("inf"))) and reliable(_graded_fit(0.01, 0.0, 0.2))
+    # Without any reliable channel the fits are kept; the pipeline skips such an image.
+    a, _ = noise_params([[_graded_fit(5e-8, 4e-8, 0.5)] * 3])
+    assert a[0, 0].item() == pytest.approx(5e-8)
+
+
+def test_denoise_stays_finite_when_a_channel_reads_almost_no_noise():
+    """A collapsed fit scales its channel by thousands; the guided filter must not cancel to NaN (#43)."""
+    g = torch.Generator().manual_seed(5)
+    x = (torch.rand(1, 3, 64, 64, generator=g) ** 4).clamp(0, 1)
+    x[:, 0, :, :20] = 0.0
+    x[:, 0, :, -20:] = 1.0
+    out = denoise(x, torch.tensor([[5e-8, 0.003, 0.004]]), torch.tensor([[4e-8, -1e-5, -1e-5]]))
+    assert torch.isfinite(out).all()

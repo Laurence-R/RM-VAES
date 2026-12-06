@@ -23,7 +23,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from rmvaes.config import DENOISE_EPS, DENOISE_RADIUS
+from rmvaes.config import DENOISE_EPS, DENOISE_RADIUS, NOISE_MAX_ERROR
 from rmvaes.noise import NoiseFit, estimate_image_noise
 
 _SQRT_3_2 = math.sqrt(1.5)
@@ -43,16 +43,47 @@ D_FLOOR = _closed_form_floor()
 """Smallest GAT value the closed-form inverse is used at (about 0.838); below it the output is 0."""
 
 
-def noise_params(fits: Sequence[Sequence[NoiseFit]]) -> tuple[torch.Tensor, torch.Tensor]:
+def reliable(fit: NoiseFit, max_error: float = NOISE_MAX_ERROR) -> bool:
+    """Whether a channel fit is good enough to denoise with.
+
+    Args:
+        fit: One channel's fit.
+        max_error: Largest accepted :attr:`NoiseFit.error`.
+
+    Returns:
+        ok: The fit's error is finite and at most ``max_error``.
+    """
+    return bool(np.isfinite(fit.error) and fit.error <= max_error)
+
+
+def _channel_params(fit: NoiseFit) -> tuple[float, float]:
+    """``(a, b)`` of one fit; ``a <= 0`` becomes Gaussian noise of the median kept variance."""
+    if fit.a > 0:
+        return fit.a, fit.b
+    kept = fit.variances[fit.kept] if fit.kept.any() else fit.variances
+    return 0.0, float(np.median(kept)) if kept.size else 0.0
+
+
+def noise_params(fits: Sequence[Sequence[NoiseFit]], max_error: float = NOISE_MAX_ERROR) -> tuple[torch.Tensor, torch.Tensor]:
     """Turn per-channel noise fits into the ``(a, b)`` that :func:`denoise` takes.
 
     A fit with ``a <= 0`` has no usable signal-dependent term; it becomes
     Gaussian noise (``a = 0``) whose variance is the median of the bins the
     line was fitted to.
 
+    A fit that is not :func:`reliable` borrows the median ``(a, b)`` of the
+    image's reliable channels. LOD's frames are not white-balanced, so the
+    channels share the sensor gain and their noise is of the same order (the
+    largest over the smallest ``a`` of an image's reliable channels is 1.9 at
+    the median on train). A collapsed fit instead reads almost no noise, and
+    its transform would scale the channel by thousands. When no channel is
+    reliable the fits are used as they are; :func:`rmvaes.pipeline.estimate_noise_params`
+    then skips the image.
+
     Args:
         fits: One list of channel fits per image, as
             :func:`rmvaes.noise.estimate_image_noise` returns.
+        max_error: Largest fit error of a reliable channel.
 
     Returns:
         a: Shape ``(N, C)``, float32.
@@ -60,17 +91,13 @@ def noise_params(fits: Sequence[Sequence[NoiseFit]]) -> tuple[torch.Tensor, torc
     """
     a, b = [], []
     for image in fits:
-        row_a, row_b = [], []
-        for fit in image:
-            if fit.a > 0:
-                row_a.append(fit.a)
-                row_b.append(fit.b)
-            else:
-                kept = fit.variances[fit.kept] if fit.kept.any() else fit.variances
-                row_a.append(0.0)
-                row_b.append(float(np.median(kept)) if kept.size else 0.0)
-        a.append(row_a)
-        b.append(row_b)
+        params = [_channel_params(fit) for fit in image]
+        good = [p for fit, p in zip(image, params) if reliable(fit, max_error)]
+        if good and len(good) < len(params):
+            fallback = (float(np.median([p[0] for p in good])), float(np.median([p[1] for p in good])))
+            params = [p if reliable(fit, max_error) else fallback for fit, p in zip(image, params)]
+        a.append([p[0] for p in params])
+        b.append([p[1] for p in params])
     return torch.tensor(a, dtype=torch.float32), torch.tensor(b, dtype=torch.float32)
 
 
@@ -179,7 +206,9 @@ def guided_filter(guide: torch.Tensor, x: torch.Tensor, radius: int, eps: float)
     """
     mean_g = box_mean(guide, radius)
     mean_x = box_mean(x, radius)
-    var_g = box_mean(guide * guide, radius) - mean_g**2
+    # Rounding can push the variance of a flat window below 0; with ``eps`` that
+    # would divide by zero or flip the slope's sign.
+    var_g = (box_mean(guide * guide, radius) - mean_g**2).clamp_min(0)
     cov = box_mean(guide * x, radius) - mean_g * mean_x
     slope = cov / (var_g + eps)
     offset = mean_x - slope * mean_g

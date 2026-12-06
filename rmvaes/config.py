@@ -31,6 +31,13 @@ NOISE_CLIP_SIGMA = 4.0
 """Residuals beyond this many robust standard deviations are treated as edges, not noise."""
 NOISE_MIN_COUNT = 2000
 """Fewest residuals a bin needs to enter the fit."""
+NOISE_MAX_ERROR = 0.2
+"""Largest fit error (median relative error of the kept bins) of a usable channel fit.
+
+On LOD train the error has median 0.023 and p95 0.157; above 0.2 (3.7 % of the
+channels, nearly all R) the fit has collapsed, typically on a channel with many
+pixels clipped at 0 and a large saturated area, whose bins measure almost no
+variance (#43)."""
 
 DENOISE_RADIUS = 2
 """Guided-filter window radius of the denoiser; best on LOD train pairs (#52, was 3 from simulation)."""
