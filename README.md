@@ -34,7 +34,7 @@ RAW_dark → 還原線性 → 雜訊估計 → 降噪 ─┬─ 高位元 CLAHE 
 ```
 
 1. **還原線性。** `RAW_dark` 套過 LibRaw 的 BT.709 曲線，先用 `rmvaes.encoding.decode_tensor` 還原成線性值。
-2. **雜訊估計。** 每張、每個通道估 Poisson-Gaussian 模型 σ² = a·x + b（Foi et al. 2008 的作法，`rmvaes.noise_gpu` 在 GPU 上算，結果和 numpy 版 `rmvaes.noise` 相同到四捨五入）。影片可以重用前面幀的估計（`process_batch(..., noise=...)`）。
+2. **雜訊估計。** 每張、每個通道估 Poisson-Gaussian 模型 σ² = a·x + b（Foi et al. 2008 的作法）。管線用便宜的版本：每個方向隔一點取樣、每組以 MAD 當變異數，整批在 GPU 上一起算（`rmvaes.noise_gpu.estimate_noise_fast`，約 6 ms，結果和 numpy 版 `rmvaes.noise` 相同到四捨五入）。`process_batch(..., denoise=False)` 跳過雜訊估計與降噪。影片可以重用前面幀的估計（`process_batch(..., noise=...)`）。
 3. **降噪。** GAT → guided filter → 精確無偏反 GAT（`rmvaes.denoise`）。估不出雜訊的影像（例如幾乎全飽和）不降噪、直接通過。
 4. **兩條支線。** 在兩條 CUDA stream 上同時做：
    - **高位元 CLAHE**（`rmvaes.clahe.clahe_hbd`）：4096 格直方圖建在 BT.709 編碼的亮度上，RGB 依亮度比例縮放。
@@ -47,7 +47,7 @@ RAW_dark → 還原線性 → 雜訊估計 → 降噪 ─┬─ 高位元 CLAHE 
 
 | 參數 | 值 |
 | --- | --- |
-| 雜訊估計 | 9×9 平均、16 組、4 倍 MAD 截尾 |
+| 雜訊估計 | 9×9 平均、16 組、隔點取樣、每組 MAD |
 | 降噪 guided filter | r = 2、ε = 1 |
 | CLAHE clip limit / tile / 直方圖格數 | 2.0 / 16 × 16 / 4096 |
 | 分割模型 | `weights/yolo26n-sem-dark-hbd.pt`（#42），輸入邊長 640 |
@@ -184,7 +184,7 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 │   ├── io.py                #   HDR 載入、上傳 GPU、寫出 16-bit PNG、tensor ↔ BGR
 │   ├── encoding.py          #   LOD RAW_dark 的 BT.709 曲線（decode / encode）
 │   ├── noise.py             #   單張影像的雜訊估計（numpy 參考實作）
-│   ├── noise_gpu.py         #   同一個估計的批次 GPU 版，管線使用
+│   ├── noise_gpu.py         #   批次 GPU 版：便宜估計（管線用）與完整估計
 │   ├── denoise.py           #   GAT → guided filter → 無偏反 GAT
 │   ├── clahe.py             #   高位元 CLAHE
 │   ├── tonemap.py           #   Linear 與 Reinhard（對齊 OpenCV，IMP2026 版本用）
@@ -268,6 +268,7 @@ nxt = process_batch(next_hdr, model, noise=result.noise)   # 影片：重用雜�
 ```bash
 uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-charts --limit 100
 # 加 --reuse-noise：雜訊估計先做好、不計時，相當於影片後續幀
+# 加 --no-denoise：不估雜訊也不降噪（#59 的消融）
 ```
 
 ### 資料集與評估模組
