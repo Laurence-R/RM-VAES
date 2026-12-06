@@ -3,7 +3,8 @@
     RAW_dark (BT.709-encoded) → linearize → noise estimate → denoise
         ├─ high-bit-depth CLAHE ─────────────────────────────┐
         ├─ dark segmentation → bilinear soft weight W ───────┼─ fusion → BT.709 encode
-        └─ (optional) object protector → object mask M ──────┘   with W' = W × (1 − M)
+        │  (or an Otsu threshold on luminance, #58)          │   with W' = W × (1 − M)
+        └─ (optional) object protector → object mask M ──────┘
 
 The network only draws the dark-region weight; pixels are changed by the
 denoiser and the CLAHE. Fusion is ``O = I · (1 − W) + I_CLAHE · W`` on the
@@ -36,6 +37,7 @@ from rmvaes.noise import NoiseFit
 from rmvaes.noise_gpu import estimate_noise_fast
 from rmvaes.protector import Protector, detect_objects
 from rmvaes.segmenter import extract_dark_weights
+from rmvaes.threshold import otsu_weights
 
 STAGE_NAMES = (
     "Linearize",
@@ -47,6 +49,9 @@ STAGE_NAMES = (
     "Fusion",
 )
 """Keys of :attr:`PipelineResult.stages`, in graph order."""
+
+WEIGHT_SOURCES = ("segmenter", "otsu")
+"""Where the dark weight ``W`` comes from: the HBD segmenter, or an Otsu threshold on luminance (#58)."""
 
 _BRANCH_STREAMS: dict[str, tuple[torch.cuda.Stream, torch.cuda.Stream, torch.cuda.Stream]] = {}
 _BRANCH_POOLS: dict[str, torch.cuda.MemPool] = {}
@@ -248,13 +253,31 @@ def _denoise_stage(linear: torch.Tensor, noise: NoiseParams | None, denoise: boo
     return _denoise(linear, noise), noise
 
 
+def _dark_weight(encoded: torch.Tensor, denoised: torch.Tensor, model: YOLO | None, weight_source: str) -> torch.Tensor:
+    """The dark weight ``W`` on the current stream.
+
+    Args:
+        encoded: Denoised BT.709-encoded RGB, the segmenter's input.
+        denoised: Denoised linear RGB, the threshold's input.
+        model: HBD segmenter; unused for ``"otsu"``.
+        weight_source: One of :data:`WEIGHT_SOURCES`.
+
+    Returns:
+        weight: Shape ``(N, 1, H, W)``, 1 = dark.
+    """
+    if weight_source == "otsu":
+        return otsu_weights(denoised)
+    return extract_dark_weights(encoded, model)
+
+
 def _process_batch_sequential(
     hdr_batch: torch.Tensor,
-    model: YOLO,
+    model: YOLO | None,
     noise: NoiseParams | None,
     previews: bool,
     denoise: bool = True,
     protector: Protector | None = None,
+    weight_source: str = "segmenter",
 ) -> PipelineResult:
     """Run the preprocessing graph on one stream.
 
@@ -267,6 +290,7 @@ def _process_batch_sequential(
         previews: Also return the CLAHE branch and the dark-region weight.
         denoise: ``False`` skips the noise estimate and the denoiser.
         protector: Object protector, or ``None`` to fuse with ``W`` itself.
+        weight_source: One of :data:`WEIGHT_SOURCES`.
 
     Returns:
         result: Fused image, optional previews, the noise parameters, and no timing.
@@ -274,7 +298,7 @@ def _process_batch_sequential(
     linear = decode_tensor(hdr_batch.float())
     denoised, noise = _denoise_stage(linear, noise, denoise)
     encoded = encode_tensor(denoised)
-    weight = extract_dark_weights(encoded, model)
+    weight = _dark_weight(encoded, denoised, model, weight_source)
     objects = detect_objects(encoded, protector).mask if protector is not None else None
     clahe = clahe_hbd(denoised)
     if objects is not None:
@@ -287,12 +311,13 @@ def _process_batch_sequential(
 
 def _process_batch_cuda(
     hdr_batch: torch.Tensor,
-    model: YOLO,
+    model: YOLO | None,
     noise: NoiseParams | None,
     profile: bool,
     previews: bool,
     denoise: bool = True,
     protector: Protector | None = None,
+    weight_source: str = "segmenter",
 ) -> PipelineResult:
     """Denoise on the caller stream, overlap CLAHE, segmentation and protection, then fuse.
 
@@ -305,6 +330,7 @@ def _process_batch_cuda(
         previews: Also return the CLAHE branch and the dark-region weight.
         denoise: ``False`` skips the noise estimate and the denoiser.
         protector: Object protector, or ``None`` to fuse with ``W`` itself.
+        weight_source: One of :data:`WEIGHT_SOURCES`.
 
     Returns:
         result: Fused image, optional previews, the noise parameters, and optional timing.
@@ -332,7 +358,7 @@ def _process_batch_cuda(
         encoded = encode_tensor(denoised)
         encoded_ready = torch.cuda.Event()
         encoded_ready.record(mask_stream)
-        weight = extract_dark_weights(encoded, model)
+        weight = _dark_weight(encoded, denoised, model, weight_source)
         _close_span(seg_end, mask_stream)
     objects = None
     protect_start = protect_end = None
@@ -385,13 +411,14 @@ def _process_batch_cuda(
 
 def process_batch(
     hdr_batch: torch.Tensor,
-    model: YOLO,
+    model: YOLO | None,
     *,
     noise: NoiseParams | None = None,
     profile: bool = False,
     previews: bool = False,
     denoise: bool = True,
     protector: Protector | None = None,
+    weight_source: str = "segmenter",
 ) -> PipelineResult:
     """Run the full high-bit-depth preprocessing graph on one batch.
 
@@ -399,7 +426,8 @@ def process_batch(
         hdr_batch: BT.709-encoded RGB tensor of shape (N, 3, H, W), float in ``[0, 1]``,
             on ``model``'s device; for LOD, ``RAW_dark / 65535``.
         model: High-bit-depth dark-region segmenter (default
-            :data:`rmvaes.paths.SEGMENTER_WEIGHTS`) on the same device.
+            :data:`rmvaes.paths.SEGMENTER_WEIGHTS`) on the same device; may be
+            ``None`` with ``weight_source="otsu"``.
         noise: Noise parameters from an earlier call to reuse (for example on the
             next frames of a video), or ``None`` to estimate them for this batch.
         profile: Record per-stage CUDA events. Ignored off CUDA.
@@ -409,28 +437,41 @@ def process_batch(
         protector: Object protector from :func:`rmvaes.protector.load_protector`;
             objects it finds are taken out of the weight, ``W' = W × (1 − M)``
             (the #57 ablation). ``None`` fuses with ``W``.
+        weight_source: ``"segmenter"`` takes ``W`` from the segmenter;
+            ``"otsu"`` from an Otsu threshold on the denoised luminance (the #58
+            ablation, :func:`rmvaes.threshold.otsu_weights`).
 
     Returns:
         result: See :class:`PipelineResult`. The fused image is identical
         whichever of ``profile`` and ``previews`` is set.
 
     Raises:
-        ValueError: ``noise`` is given with ``denoise=False``.
+        ValueError: ``noise`` is given with ``denoise=False``, ``weight_source``
+            is unknown, or the segmenter is missing.
     """
     if not denoise and noise is not None:
         raise ValueError("不降噪時不能傳入 noise")
+    if weight_source not in WEIGHT_SOURCES:
+        raise ValueError(f"weight_source 必須是 {WEIGHT_SOURCES} 之一，收到 {weight_source!r}")
+    if weight_source == "segmenter" and model is None:
+        raise ValueError("weight_source='segmenter' 需要分割模型")
     if hdr_batch.device.type != "cuda":
-        return _process_batch_sequential(hdr_batch, model, noise, previews, denoise, protector)
+        return _process_batch_sequential(hdr_batch, model, noise, previews, denoise, protector, weight_source)
     return _process_batch_cuda(
-        hdr_batch, model, noise, profile=profile, previews=previews, denoise=denoise, protector=protector
+        hdr_batch, model, noise, profile=profile, previews=previews, denoise=denoise, protector=protector,
+        weight_source=weight_source,
     )
 
 
 def process_batch_gpu(
-    hdr_batch: torch.Tensor, model: YOLO, denoise: bool = True, protector: Protector | None = None
+    hdr_batch: torch.Tensor,
+    model: YOLO | None,
+    denoise: bool = True,
+    protector: Protector | None = None,
+    weight_source: str = "segmenter",
 ) -> torch.Tensor:
     """Return only the fused batch. See :func:`process_batch`."""
-    return process_batch(hdr_batch, model, denoise=denoise, protector=protector).fused
+    return process_batch(hdr_batch, model, denoise=denoise, protector=protector, weight_source=weight_source).fused
 
 
 def process_batch_profiled(

@@ -69,6 +69,8 @@ def collect(image_count: int) -> dict[str, np.ndarray]:
         out["no_denoise"] = process_batch(hdrs[0].unsqueeze(0), model, denoise=False).fused
         protected = process_batch(hdrs[0].unsqueeze(0), model, previews=True, protector=load_protector())
         out["protected"], out["protected_objects"] = protected.fused, protected.objects
+        otsu = process_batch(hdrs[0].unsqueeze(0), None, previews=True, weight_source="otsu")
+        out["otsu"], out["otsu_weight"] = otsu.fused, otsu.mask
         out["imp2026_lr"] = imp2026_lr(hdrs[0].unsqueeze(0), legacy)
         out["linear"] = linear_tm_gpu(hdrs[0])
         out["reinhard"] = reinhard_tm_gpu(hdrs[0], gamma=2.2, intensity=0.5, color_adapt=0.3)
