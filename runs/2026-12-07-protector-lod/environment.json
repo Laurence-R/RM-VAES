@@ -1,0 +1,59 @@
+{
+  "python": "3.13.17",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "packages": {
+    "torch": "2.14.1+cu130",
+    "torchvision": "0.29.1+cu130",
+    "ultralytics": "8.4.173",
+    "kornia": "0.8.3",
+    "numpy": "2.5.3",
+    "opencv-python": "5.0.0.93",
+    "tensorrt-cu12": null,
+    "pyyaml": "6.0.3"
+  },
+  "cuda": {
+    "available": true,
+    "cuda_runtime": "13.0",
+    "cudnn": 92400,
+    "driver": "621.40",
+    "devices": [
+      {
+        "name": "NVIDIA GeForce RTX 5070 Laptop GPU",
+        "memory_mb": 8123,
+        "capability": "12.0"
+      }
+    ]
+  },
+  "files": {
+    "segmenter_pt": {
+      "path": "weights/yolo26n-sem-dark-hbd.pt",
+      "sha256": "e0744bd0ba2dce6d5d87720d358c88fbd046651bd168c3f4ddb70adf33ed13b7",
+      "size_bytes": 3439879
+    },
+    "segmenter_engine": {
+      "path": "weights/yolo26n-sem-dark-hbd.engine",
+      "sha256": "795a6cb4818b0cbbda0def5dfb87d53089e6c5018b17067b030f3b809d3cc31b",
+      "size_bytes": 5103881
+    },
+    "uv_lock": {
+      "path": "uv.lock",
+      "sha256": "5039482c2a8fba81058f390968285a8d9d9f695f24bf710cfb6a7436f665dfcd",
+      "size_bytes": 274307
+    },
+    "split": {
+      "path": "data/splits/lod.json",
+      "sha256": "f0ee98119e2d71747ddf1d7675d8e9eec6087746728d02dfce255f80ff846359",
+      "size_bytes": 816634
+    },
+    "protector_engine": {
+      "path": "weights/yolo26n-seg.engine",
+      "sha256": "4db9eda4ca9460444b6aa525d30f8672ea9091f3a4a511ee96ee0b9288b416b6",
+      "size_bytes": 9325866
+    },
+    "segmenter": {
+      "path": "weights/yolo26n-sem-dark-hbd.pt",
+      "sha256": "e0744bd0ba2dce6d5d87720d358c88fbd046651bd168c3f4ddb70adf33ed13b7",
+      "size_bytes": 3439879
+    }
+  }
+}

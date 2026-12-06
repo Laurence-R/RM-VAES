@@ -1,0 +1,76 @@
+{
+  "lod-val": {
+    "overall": {
+      "detect_p50_ms": 6.196943998336792,
+      "detect_p99_ms": 8.396187515258788,
+      "conf0.1_recall": 0.6127612761276128,
+      "conf0.1_class_recall": 0.583058305830583,
+      "conf0.1_coverage": 0.5115441704942201,
+      "conf0.1_dark_coverage": 0.5363641094041248,
+      "conf0.1_weight_removed": 0.26026963133271114,
+      "conf0.25_recall": 0.5104510451045104,
+      "conf0.25_class_recall": 0.48624862486248627,
+      "conf0.25_coverage": 0.4042411422029041,
+      "conf0.25_dark_coverage": 0.4515449455681237,
+      "conf0.25_weight_removed": 0.21359645449615997
+    },
+    "per_class": {
+      "bicycle": {
+        "boxes": 109.0,
+        "conf0.1_recall": 0.5412844036697247,
+        "conf0.1_coverage": 0.4299531222380903,
+        "conf0.25_recall": 0.3486238532110092,
+        "conf0.25_coverage": 0.23888002532062233
+      },
+      "bottle": {
+        "boxes": 127.0,
+        "conf0.1_recall": 0.4566929133858268,
+        "conf0.1_coverage": 0.4089758935619116,
+        "conf0.25_recall": 0.36220472440944884,
+        "conf0.25_coverage": 0.3178441646035878
+      },
+      "bus": {
+        "boxes": 80.0,
+        "conf0.1_recall": 0.2625,
+        "conf0.1_coverage": 0.6780737397260964,
+        "conf0.25_recall": 0.225,
+        "conf0.25_coverage": 0.4974219113122672
+      },
+      "car": {
+        "boxes": 307.0,
+        "conf0.1_recall": 0.7752442996742671,
+        "conf0.1_coverage": 0.6071239745753274,
+        "conf0.25_recall": 0.7166123778501629,
+        "conf0.25_coverage": 0.5621610297093392
+      },
+      "chair": {
+        "boxes": 160.0,
+        "conf0.1_recall": 0.71875,
+        "conf0.1_coverage": 0.46330176295014097,
+        "conf0.25_recall": 0.5875,
+        "conf0.25_coverage": 0.3475115618755808
+      },
+      "diningtable": {
+        "boxes": 60.0,
+        "conf0.1_recall": 0.45,
+        "conf0.1_coverage": 0.31055553305583694,
+        "conf0.25_recall": 0.31666666666666665,
+        "conf0.25_coverage": 0.20915276985469972
+      },
+      "motorbike": {
+        "boxes": 37.0,
+        "conf0.1_recall": 0.6216216216216216,
+        "conf0.1_coverage": 0.4258659055104127,
+        "conf0.25_recall": 0.4594594594594595,
+        "conf0.25_coverage": 0.25518714173420054
+      },
+      "tvmonitor": {
+        "boxes": 29.0,
+        "conf0.1_recall": 0.5517241379310345,
+        "conf0.1_coverage": 0.5874900083089697,
+        "conf0.25_recall": 0.41379310344827586,
+        "conf0.25_coverage": 0.3821012840188783
+      }
+    }
+  }
+}

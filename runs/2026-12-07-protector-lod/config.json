@@ -1,0 +1,13 @@
+{
+  "protector": "D:\\AIProject\\RM-VAES\\weights\\yolo26n-seg.pt",
+  "segmenter": "D:\\AIProject\\RM-VAES\\weights\\yolo26n-sem-dark-hbd.pt",
+  "split": "val",
+  "frames": 200,
+  "thresholds": [
+    0.1,
+    0.25
+  ],
+  "iou": 0.5,
+  "max_objects": 64,
+  "input": "decode -> fast noise estimate -> denoise -> encode (as rmvaes.pipeline); M = detect_objects"
+}

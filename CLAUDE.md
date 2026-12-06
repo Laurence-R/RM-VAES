@@ -26,9 +26,10 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 
 | 位置 | 內容 |
 | --- | --- |
-| `rmvaes/pipeline.py` | `process_batch(hdr, model, noise=None, denoise=True)` 是唯一入口；輸入 `(N, 3, H, W)` 的 BT.709 編碼 RGB `[0, 1]`（`RAW_dark / 65535`），`.fused` 是同樣編碼的高位元輸出，`.noise` 可傳回 `noise=` 重用；`denoise=False` 跳過雜訊估計與降噪（#59 的消融） |
+| `rmvaes/pipeline.py` | `process_batch(hdr, model, noise=None, denoise=True)` 是唯一入口；輸入 `(N, 3, H, W)` 的 BT.709 編碼 RGB `[0, 1]`（`RAW_dark / 65535`），`.fused` 是同樣編碼的高位元輸出，`.noise` 可傳回 `noise=` 重用；`denoise=False` 跳過雜訊估計與降噪（#59 的消融）；`protector=load_protector()` 加上物體保護（#57），`.objects` 是物體遮罩 M |
 | `rmvaes/config.py`、`paths.py` | 超參數只放 `config.py`；路徑只透過 `paths.py`（`REPO_ROOT`、`resolve_repo_path`） |
 | `rmvaes/segmenter.py`、`enhance.py`、`io.py` | 分割推論（新管線用 `extract_dark_weights`：float letterbox、軟權重；`extract_dark_masks` 是舊的 8-bit 路徑）、融合、讀寫（`save_hbd_images` 存 16-bit PNG） |
+| `rmvaes/protector.py` | 物體保護（#57）：COCO 預訓練 YOLO26n-seg 的 end2end engine，`detect_objects` 把信心 > `PROTECT_CONF` 的實例遮罩合成軟遮罩 M（`object_logits`），融合用 `W' = W × (1 − M)` |
 | `rmvaes/tonemap.py` | Linear 與 Reinhard，只有 IMP2026 版本與對照方法用 |
 | `rmvaes/encoding.py` | LOD `RAW_dark` 的 LibRaw 色調曲線（`decode()` 還原成線性值） |
 | `rmvaes/noise.py` | 單張影像的 Poisson-Gaussian 雜訊估計（純函式，逐通道 `(a, b)`；numpy 參考實作；`statistic="mad"`、`stride` 是管線便宜估計的參考） |
@@ -43,12 +44,13 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/methods.py` | 共用 RM-VAES 算子的對照方法：`linear`、`reinhard`、`clahe`、`l-r`（`imp2026_lr`，IMP2026 的管線，要用 `paths.LEGACY_SEGMENTER_WEIGHTS`） |
 | `rmvaes/baselines/` | 外部對照方法，目前有 `sci_pp.py`（SCI++）；ZeroDCE++ 待加入 |
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
-| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py` |
+| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py` |
 
 管線實作上要知道的事：
 
-- 還原線性、雜訊估計、降噪在呼叫端的 stream 上；之後分兩條 stream：分割分支（編碼 → float letterbox → TensorRT → 雙線性還原 → softmax）用私有 `MemPool`，CLAHE 分支用另一條。兩支都不做 host 同步，所以都從主執行緒排入，不需要 worker 執行緒；共用 pool 會讓兩條 stream 互相等待。雜訊估計每批要一次 host 同步，直線擬合在 CPU 上（便宜估計每張約 6 ms）；每張估雜訊時牆鐘約 15 ms，重用 `noise=` 時約 8 ms，`denoise=False` 約 5 ms。`_process_batch_sequential` 是單 stream 的數值參考實作。
-- 分割 engine 由 `scripts/export_engine.py [--weights <pt>]` 產生在 `.pt` 旁邊（dynamic、FP16），**輸出 logits**，先還原再 argmax / softmax，才和 `YOLO.predict()` 一致。engine 綁定編譯它的 GPU；regression 與 GPU 測試要兩個 engine（HBD 與舊模型）。
+- 還原線性、雜訊估計、降噪在呼叫端的 stream 上；之後分兩條 stream：分割分支（編碼 → float letterbox → TensorRT → 雙線性還原 → softmax）用私有 `MemPool`，CLAHE 分支用另一條；給了 `protector` 時，第三條 stream（也有私有 `MemPool`）等分割分支編碼完成，跑物體保護。各支都不做 host 同步，所以都從主執行緒排入，不需要 worker 執行緒；共用 pool 會讓 stream 互相等待。TensorRT 的 enqueue 在 Windows 上會占住 CPU（保護 engine 約 3 ms），所以保護分支幾乎不和其他分支重疊（STATUS 已知問題 11）。雜訊估計每批要一次 host 同步，直線擬合在 CPU 上（便宜估計每張約 6 ms）；每張估雜訊時牆鐘約 15 ms，重用 `noise=` 時約 8 ms，`denoise=False` 約 5 ms。`_process_batch_sequential` 是單 stream 的數值參考實作。
+- 分割 engine 由 `scripts/export_engine.py [--weights <pt>]` 產生在 `.pt` 旁邊（dynamic、FP16），**輸出 logits**，先還原再 argmax / softmax，才和 `YOLO.predict()` 一致。engine 綁定編譯它的 GPU；regression 與 GPU 測試要三個 engine（HBD、舊模型，以及 `export_engine.py --protector` 產生的物體保護 engine）。
+- 物體保護 engine 是 end2end（`nms=False`），輸出依信心排序的 300 個候選 `[x1, y1, x2, y2, conf, cls, 32 個係數]`（letterbox 像素）與 prototype，不需要 NMS。`yolo26n-seg.pt` 不進版控，ultralytics 依名稱自動下載。
 - **HBD 分割模型要 float 輸入。** 舊的 `_letterbox_one` 先轉 uint8，只給舊模型用；HBD 模型走 `letterbox_gpu`。
 - **IMP2026 版本對輸入曝光敏感。** 8-bit CLAHE（256 格直方圖）與遮罩分支（先 min-max）的結果取決於輸入在 `[0, 1]` 裡怎麼分布；輸入太暗時 CLAHE 輸出會變成常數。LOD 的 16-bit RAW 除以 65535 分布得夠開。
 - **LOD 的 `RAW_dark` 不是線性的。** 官方轉檔乘了每張不同的曝光比，再套 LibRaw 預設的 BT.709 曲線。雜訊模型、降噪、CLAHE 與逆向 ISP 都要先用 `rmvaes.encoding.decode()` 還原成線性值；IMP2026 版本（`l-r`）直接把編碼值當線性用。
