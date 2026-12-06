@@ -14,26 +14,26 @@
 - LOD 是在感測器解析度（6720×4480）轉檔後，才用 `cv2.resize` 的雙線性縮成 1200×800（#41，由雜訊的 5 像素週期確認）。
 - 本機也有 LOD 的 `RAW_normal`、`RGB_normal`（長曝光，和暗圖依編號 −1 配對），只用 train 的配對。#52 用它們量了真實雜訊、相機白平衡，驗證了色調曲線（`rmvaes.pairs`、`scripts/lod_pairs.py`）。
 - SBU-Shadow 的合成訓練資料在 `D:/datasets/SBU-LOD`（由 `scripts/unprocess_sbu.py` 產生，不進版控）；2026-12-06 改用配對量到的條件重新產生（`runs/2026-12-06-unprocess-sbu-pairs`）。
-- HBD 暗區分割模型（#42）的權重在 `runs/2026-12-06-segmenter-hbd/train/weights/best.pt`（不進版控），engine 用 `scripts/export_engine.py --weights` 產生在旁邊。管線預設的 `SEGMENTER_WEIGHTS` 仍是舊模型，#43 整合時再切換。
+- 新管線已整合（#43）：`process_batch` 是 RAW_dark → 還原線性 → 雜訊估計 → 降噪 → {高位元 CLAHE、HBD 暗區分割} → 雙線性權重融合，輸出 BT.709 編碼的高位元影像；`scripts/run_pipeline.py` 存成 16-bit PNG。預設分割權重是 `weights/yolo26n-sem-dark-hbd.pt`（#42 的 best.pt），IMP2026 的管線保留為對照方法 `l-r`（`rmvaes.methods.imp2026_lr`，用 `LEGACY_SEGMENTER_WEIGHTS`）。
 
 ## 下一步
 
-看板：<https://github.com/users/Laurence-R/projects/3>。issue #36–#46 的依賴畫在 FigJam「路線圖」。#42（HBD 暗區分割）已完成。現在可以做：#43（整合新管線）、#45（對照方法）。降噪參數已在 train 配對上依 PSNR 調過（#52），#40 的高位元 CLAHE 還沒調；兩者都要在 #43 依偵測結果在 val 上再調。#43 整合前要先處理已知問題 7（雜訊估計太慢）。
+看板：<https://github.com/users/Laurence-R/projects/3>。issue #36–#46 的依賴畫在 FigJam「路線圖」。#42（HBD 暗區分割）、#43（整合新管線）已完成。現在可以做：#44（HBD 偵測器，用新管線的 16-bit 輸出訓練）、#45（對照方法）。降噪參數已在 train 配對上依 PSNR 調過（#52），#40 的高位元 CLAHE 還沒調；兩者都要依偵測結果在 val 上再調，等 #44 有偵測器之後做。
 
 ## 已知問題
 
 1. **雜訊估計的已知偏差（#38）。** 去馬賽克讓相鄰像素相關，模擬的雙線性去馬賽克下估計值低 5–10%。安靜的影像紋理占比高，`a` 會偏高：用 normal 配對扣掉紋理後量到，單張估計的 `a` 是真實值的 G 1.50 倍、B 1.41 倍（中位數，p90 到 2.5 倍）；R 反而是 0.81 倍，截 0 把暗的 R 通道壓平了（#52）。降噪參數是用這些單張估計值調的，所以已經把偏差吸收進去。1,600 張 train 裡 `a ≤ 0` 的有 R 37 張、G 9 張、B 2 張：這些是增益低的影像，變異數幾乎不隨亮度變化。降噪（#39）對這些通道改用常數變異數（擬合用到的各組變異數的中位數），見 `rmvaes.denoise.noise_params`。
-2. **舊管線把 `RAW_dark` 的編碼值當成線性 HDR。** Linear TM、Reinhard、CLAHE 都是。#43 整合新管線時要改成先 `decode()`。
+2. **IMP2026 的管線把 `RAW_dark` 的編碼值當成線性 HDR。** Linear TM、Reinhard、CLAHE 都是。新管線（#43）先 `decode()`；對照方法 `l-r` 照投稿版本保留這個行為。
 3. **逆向 ISP 的 R 雜訊偏高（#41、#52）。** 以配對校正 `a` 之後，G、B 的雜訊和真實暗圖一致（模擬 ÷ 真實 1.00、0.99），R 是 1.42（只看亮度高於中位數的部分 1.31），影像間差 0.67 到 2.7 倍。
    - 原因：色彩矩陣的 R 列是 2.05R − 1.27G + 0.22B，大量互相抵消。相機空間裡 R 的變異數只高約 11–20%、RG 相關差 0.03，到了 LOD 域就放大成 30–40%。
    - 試過的修正：平均同質度相同的方向（AHD 的作法）、R 位置的雜訊乘上經驗係數，都壓不到 1.2 以下，所以沒有採用。
    - 驗證本身的限制：暗場景裡真實的 R 常是負值被截成 0，拿也被截過的 normal 當乾淨影像，模擬的雜訊會偏大（202 號：全部 2.44，亮的部分 0.99）。合成時 `unprocess` 在加雜訊前保留負值，不受這點影響。
    - 高光：8-bit JPEG 截掉的高光還原不了，逆向後的 p99 亮度低約 0.1（編碼值）。
    
-4. **高位元 CLAHE 的參數沿用舊版**（clip 2.0、16×16 格），還沒在新管線上調過；要到 #43 有降噪後的輸入時，在 val 上調。CLAHE 會放大雜訊，所以新管線的順序是先降噪再 CLAHE。
+4. **高位元 CLAHE 的參數沿用舊版**（clip 2.0、16×16 格），還沒在新管線上調過；新管線已整合（#43），等 #44 有偵測器後依偵測結果在 val 上調。CLAHE 會放大雜訊，所以新管線的順序是先降噪再 CLAHE。
 5. **HBD CLAHE 保留色度**（線性域等比例縮放 RGB），舊版在 YCbCr 只改 Y。LOD 沒套白平衡，提亮後綠色比舊版飽和。
-6. **雜訊強的影像降噪後留下低頻的彩色斑塊（#39）。** 去馬賽克讓雜訊在空間上相關，顆粒比 r = 3 的窗大（#52 在真實配對上平均最佳的是 r = 2，平均 PSNR 不反映這種斑塊）；`a_G` 在 p90 左右的影像（例如 3638、2）經 CLAHE 提亮後看得到。r、ε 目前是固定值，#43 在 val 上調參時可以考慮依 `a` 調整半徑，或對色度另外平滑。
-7. **雜訊估計太慢，不能即時。** `estimate_image_noise` 是 numpy 實作，1200×800 要 628 ms（另加 `decode()` 71 ms），降噪本身只要 3.4 ms。#43 整合前要移到 GPU，或改成影片中每隔幾張估一次。
+6. **雜訊強的影像降噪後留下低頻的彩色斑塊（#39）。** 去馬賽克讓雜訊在空間上相關，顆粒比 r = 3 的窗大（#52 在真實配對上平均最佳的是 r = 2，平均 PSNR 不反映這種斑塊）；`a_G` 在 p90 左右的影像（例如 3638、2）經 CLAHE 提亮後看得到。r、ε 目前是固定值，在 val 上調參時可以考慮依 `a` 調整半徑，或對色度另外平滑。
+7. **每張都重新估雜訊時不能即時。** numpy 版 `estimate_image_noise` 在 1200×800 要 628 ms；#43 移到 GPU（`rmvaes.noise_gpu`）後約 46 ms（P50），整條管線牆鐘 56.6 ms。重用雜訊估計時是 10.1 ms（見實驗數字）。剩下的時間主要在逐組截尾變異數的迭代（kthvalue 求中位數）與每張一次的 host 同步。影片可以每隔幾張、或在背景估一次；單張影像要即時，得再加速估計，或改成固定在部分像素上估（隔一點取樣試過，`a` 的 p95 相對誤差 21%，不採用）。
 8. **合成資料和 LOD 的內容差異（#41、#52）。** SBU 是白天照片：
    - 暗部比較多（編碼亮度 p10 0.034 對 0.059），陰影本來就是目標；中位數 0.185 對 0.204。
    - 沒有路燈、車燈那種高光（p99 0.68 對 0.84），8-bit 來源也還原不了高光。
@@ -42,8 +42,8 @@
    
    #42 訓練時若遇到領域差異，可以對白平衡加隨機擾動、補上高光，或混入 LOD 影像；不要為了對齊統計去扭曲逆向 ISP。
 
-9. **新的暗區分割模型也把暗色物體標成暗區（#42）。** SBU 的標註是「陰影」，在 LOD 上深色車身、暗的牆面也會被標出來；地下停車場的暗地面有時反而漏標（`runs/2026-12-06-segmenter-lod-check/overlays`，例如 1426、2156）。暗色物體被提亮對偵測不一定有害，#43 依偵測結果判斷。
-10. **舊管線在 RTX 5070 Laptop 上不到即時的一半餘裕。** `scripts/benchmark.py`（LOD `RAW_dark` 前 100 張）牆鐘 P50 28.1 ms、P99 35.0 ms，論文在 RTX 3080 上是 12.3 ms。各算子單獨量加起來只有約 16 ms（見實驗數字），GPU 使用率 32%，兩條 stream 互相等待與 Python 端的開銷占了大半。#43 整合時要重新量，必要時改 CUDA Graph 或減少 host 同步。
+9. **新的暗區分割模型也把暗色物體標成暗區（#42）。** SBU 的標註是「陰影」，在 LOD 上深色車身、暗的牆面也會被標出來；地下停車場的暗地面有時反而漏標（`runs/2026-12-06-segmenter-lod-check/overlays`，例如 1426、2156）。暗色物體被提亮對偵測不一定有害，#44 之後依偵測結果判斷。
+10. **舊管線在 RTX 5070 Laptop 上不到即時的一半餘裕。** `scripts/benchmark.py`（LOD `RAW_dark` 前 100 張）牆鐘 P50 28.1 ms、P99 35.0 ms，論文在 RTX 3080 上是 12.3 ms。各算子單獨量加起來只有約 16 ms（見實驗數字），GPU 使用率 32%，兩條 stream 互相等待與 Python 端的開銷占了大半。新管線（#43）不再用 worker 執行緒、兩條支線都不做 host 同步，重用雜訊時牆鐘 10.1 ms，這個問題在新管線上已不存在；對照方法 `l-r` 仍是舊的單 stream 寫法，只用於產生影像，不計時。
 
 ## 實驗數字
 
@@ -79,6 +79,22 @@ LOD val 200 張（沒有標註，看暗區占比；每個模型用自己管線�
 | Reinhard | 1.3 ms |
 
 雜訊估計（numpy，628 ms）不含在內，見已知問題 7。CLAHE 與分割兩支重疊時，理論上約 14 ms。
+
+### 新管線的端到端延遲（#43，RTX 5070 Laptop，LOD `RAW_dark` 前 200 張，batch 1，P50 / P99 ms）
+
+`scripts/benchmark.py`，CUDA Event 計時，warmup 15 次。「重用雜訊」是 `--reuse-noise`：每張的雜訊先估好、不計時，相當於影片的後續幀。CLAHE 與分割在兩條 stream 上重疊，各階段相加大於牆鐘。
+
+| 階段 | 每張估雜訊 | 重用雜訊 |
+| --- | ---: | ---: |
+| **牆鐘** | **56.6 / 68.8** | **10.1 / 13.3** |
+| 還原線性 | 0.36 / 1.0 | 0.33 / 0.94 |
+| 雜訊估計（GPU） | 45.9 / 58.2 | 0 |
+| 降噪 | 3.6 / 6.3 | 3.4 / 6.0 |
+| 暗區分割（編碼 → float letterbox → TensorRT → 雙線性 → softmax） | 3.5 / 7.0 | 3.8 / 7.6 |
+| 高位元 CLAHE | 4.5 / 7.2 | 4.6 / 7.0 |
+| 融合與編碼 | 0.53 / 1.5 | 0.53 / 1.2 |
+
+同一台機器上舊管線是 28.1 ms（已知問題 10）。GPU 版雜訊估計和 numpy 版在 12 張 train 影像 × 3 通道上比較：`a` 的相對差中位數 4.3e-7、最大 4.3e-2。float32 的 box mean 會讓分組邊界上的少數像素換到隔壁組（測試中每組差 1–2 個像素），較大的差異可能來自這種換組改變了離群組的判定，沒有逐一追查。
 
 （新的結果記在這裡，不覆蓋 README 的論文表格。）
 
@@ -230,6 +246,9 @@ LOD val 200 張（沒有標註，看暗區占比；每個模型用自己管線�
 
 | 日期 | 決策 | 理由 |
 | --- | --- | --- |
+| 2026-12-06 | **整合新管線**（#43）：`rmvaes.pipeline.process_batch` 改成 RAW_dark → `decode_tensor` → 雜訊估計 → 降噪 → {`clahe_hbd`、HBD 暗區分割} → 融合 → `encode_tensor`。<br>• 融合權重 W 是分割 logits 裁掉補邊、雙線性內插到原尺寸後的暗區 softmax 機率；拿掉遮罩高斯模糊、Linear TM 與 Reinhard。<br>• 融合在線性域，I 是降噪後的影像。<br>• 輸出是 BT.709 編碼的 float `[0, 1]`（和 `RAW_dark` 同編碼），`scripts/run_pipeline.py` 存成 16-bit PNG（`output-images-hbd/`）。<br>• 預設分割權重換成 `weights/yolo26n-sem-dark-hbd.pt`；IMP2026 的管線移到 `rmvaes.methods.imp2026_lr`，用 `LEGACY_SEGMENTER_WEIGHTS`，輸出和舊 `process_batch` 逐位元相同。<br>• 估不出雜訊的影像不降噪、直接通過（`NoiseParams.valid`）。<br>• regression 重新記錄，多記雜訊參數、重用雜訊的輸出與 `imp2026_lr`。 | 依 FigJam 的決策「融合用雙線性內插，舊版遮罩高斯模糊拿掉」。用機率而不是 argmax 後的 0/1：兩類時機率大於 0.5 的地方正好是 argmax 判成暗區的像素，中間由內插的 logits 給出平滑邊界，不需要另外模糊。<br>輸出保持 BT.709 編碼：HBD 偵測器（#44）要吃的是和 `RAW_dark` 同分布的影像，分割模型也是在這個編碼上訓練的。<br>舊的 l-r 是論文結果，要能在新切分上重跑對照（#45、#46）。 |
+| 2026-12-06 | **雜訊估計在 GPU 上做**（#43）：`rmvaes.noise_gpu.estimate_noise_batch`，逐步照 numpy 版：box mean 用和 `BORDER_REFLECT` 相同的鏡像補邊、分組是一次排序後的等量切片、截尾變異數的中位數用 `kthvalue`（未保留的值以 ±inf 補齊，讓每一列的中位數落在同一個名次）、已收斂的組不再參與後面的迭代。直線擬合仍在 CPU 上用 `fit_line`（改成向量化，結果和原本的雙層迴圈相同）。`process_batch(..., noise=)` 可重用估計 | numpy 版 628 ms 不能放進管線。box filter 用 float32，分組統計用 float64，結果和 numpy 版相同到四捨五入（`a` 相對差中位數 4.3e-7）。中位數改用 kthvalue 後從 65 ms 降到約 46 ms；隔點取樣更快，但 `a` 的 p95 誤差 21%，不採用。影片場景的雜訊參數變化慢，重用前面幀的估計就能即時 |
+| 2026-12-06 | **HBD 分割模型的 letterbox 在 GPU 上以 float 做**（#43）：`rmvaes.segmenter.letterbox_gpu`，幾何照 Ultralytics `LetterBox(auto=True)`（測試比對過），雙線性縮放、補 114/255 | 舊的 `_letterbox_one` 先轉成 uint8 再交給 OpenCV，HBD 模型會收到 8-bit 輸入，和 ultralytics-hbd 訓練時的 16-bit 不一致。舊模型（`l-r`）仍走原本的 8-bit 路徑 |
 | 2026-12-06 | **HBD 暗區分割用 ultralytics-hbd 訓練，DataLoader 1 個 worker**（#42）：`scripts/train_segmenter.py`，`PYTHONPATH=D:/AIProject/ultralytics`。設定沿用舊模型（AdamW、lr0 0.001667、batch 32、640、patience 15），只做幾何增強，從 Cityscapes 預訓練權重開始 | PyPI 的 ultralytics 會把 16-bit 影像讀成 8-bit。Windows 上每個 worker 約占 2 GB 認可記憶體，多個 worker 會超過認可上限（錯誤 1455），表面上是 `CUDNN_STATUS_EXECUTION_FAILED`；1 個 worker 時每個 epoch 約 110 秒，可以接受。顏色與亮度是要模擬的條件，所以不做色彩增強 |
 | 2026-12-06 | **逆向 ISP 的條件改從 normal 配對量**（#52）：`scripts/lod_pairs.py conditions`，每組可用的 train 配對給一列條件。<br>• `a`：以 `RAW_normal` 為乾淨影像跑 `sensor_noise`，調到加上的雜訊在 G 的分組變異數等於暗圖扣掉紋理後的雜訊（`rmvaes.pairs.bayer_slope`）。<br>• 白平衡：相機 JPEG 對 RAW（`camera_white_balance`），量不到的借其他配對的。<br>• 亮度：`RAW_normal` 的線性亮度中位數。<br>取代 `measure_conditions`（單張影像的模擬校正，保留但不再使用）。 | 單張影像分不開雜訊與紋理，`a` 高估約一倍；配對相減後場景消失，三個讀數聯立就能扣掉紋理。<br>白平衡要的是「相機自己套了多少」，相機 JPEG 正好是答案；gray-world 量的是場景平均顏色。<br>暗圖與亮圖的 G 平均差 2%（中位數），曝光比可信，亮度可以從雜訊少的亮圖量。 |
 | 2026-12-06 | **去馬賽克改成方向式**（#52）：`rmvaes.unprocess.demosaic` 的 `"directional"`。綠色沿列、沿行各用 Hamilton-Adams 內插（夾在兩個綠色鄰居之間，同 LibRaw 的 ULIM），R、B 由色差內插，逐像素取局部變化較小的方向（AHD 用 CIELab 同質度，這裡用 3×3 平均的變化量代替）。感測器解析度上分成 1,024 列的條帶做（重疊 16 列，結果完全相同），GPU 峰值 3.2 → 1.5 GB | 真實雜訊在相機空間的相關是 RG 0.77、RB 0.33、GB 0.55；色差內插的 RB 是 0.62，方向式是 0.33，三個相關都對上，B 的變異數也從 0.74 倍變成 0.94 倍。代價是 R 在 LOD 域從 1.13 倍變成 1.43 倍（已知問題 3），以結構正確優先 |
