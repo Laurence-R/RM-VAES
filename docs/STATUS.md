@@ -14,10 +14,11 @@
 - LOD 是在感測器解析度（6720×4480）轉檔後，才用 `cv2.resize` 的雙線性縮成 1200×800（#41，由雜訊的 5 像素週期確認）。
 - 本機也有 LOD 的 `RAW_normal`、`RGB_normal`（長曝光，和暗圖依編號 −1 配對），只用 train 的配對。#52 用它們量了真實雜訊、相機白平衡，驗證了色調曲線（`rmvaes.pairs`、`scripts/lod_pairs.py`）。
 - SBU-Shadow 的合成訓練資料在 `D:/datasets/SBU-LOD`（由 `scripts/unprocess_sbu.py` 產生，不進版控）；2026-12-06 改用配對量到的條件重新產生（`runs/2026-12-06-unprocess-sbu-pairs`）。
+- HBD 暗區分割模型（#42）的權重在 `runs/2026-12-06-segmenter-hbd/train/weights/best.pt`（不進版控），engine 用 `scripts/export_engine.py --weights` 產生在旁邊。管線預設的 `SEGMENTER_WEIGHTS` 仍是舊模型，#43 整合時再切換。
 
 ## 下一步
 
-看板：<https://github.com/users/Laurence-R/projects/3>。issue #36–#46 的依賴畫在 FigJam「路線圖」。現在可以做：#42（HBD 暗區分割訓練，資料已備齊）、#45（對照方法）。降噪參數已在 train 配對上依 PSNR 調過（#52），#40 的高位元 CLAHE 還沒調；兩者都要在 #43 依偵測結果在 val 上再調。#43 整合前要先處理已知問題 7（雜訊估計太慢）。
+看板：<https://github.com/users/Laurence-R/projects/3>。issue #36–#46 的依賴畫在 FigJam「路線圖」。#42（HBD 暗區分割）已完成。現在可以做：#43（整合新管線）、#45（對照方法）。降噪參數已在 train 配對上依 PSNR 調過（#52），#40 的高位元 CLAHE 還沒調；兩者都要在 #43 依偵測結果在 val 上再調。#43 整合前要先處理已知問題 7（雜訊估計太慢）。
 
 ## 已知問題
 
@@ -41,7 +42,43 @@
    
    #42 訓練時若遇到領域差異，可以對白平衡加隨機擾動、補上高光，或混入 LOD 影像；不要為了對齊統計去扭曲逆向 ISP。
 
+9. **新的暗區分割模型也把暗色物體標成暗區（#42）。** SBU 的標註是「陰影」，在 LOD 上深色車身、暗的牆面也會被標出來；地下停車場的暗地面有時反而漏標（`runs/2026-12-06-segmenter-lod-check/overlays`，例如 1426、2156）。暗色物體被提亮對偵測不一定有害，#43 依偵測結果判斷。
+10. **舊管線在 RTX 5070 Laptop 上不到即時的一半餘裕。** `scripts/benchmark.py`（LOD `RAW_dark` 前 100 張）牆鐘 P50 28.1 ms、P99 35.0 ms，論文在 RTX 3080 上是 12.3 ms。各算子單獨量加起來只有約 16 ms（見實驗數字），GPU 使用率 32%，兩條 stream 互相等待與 Python 端的開銷占了大半。#43 整合時要重新量，必要時改 CUDA Graph 或減少 host 同步。
+
 ## 實驗數字
+
+### HBD 暗區分割（#42，`runs/2026-12-06-segmenter-hbd`、`runs/2026-12-06-segmenter-lod-check`）
+
+YOLO26n-sem，用 ultralytics-hbd 在 `D:/datasets/SBU-LOD-seg` 上訓練（train 3,677 / val 408 / test 638，輸入為線性化 → 降噪 → BT.709 編碼的 16-bit）。第 70 個 epoch 最佳，第 85 個提早停止，2.5 小時。
+
+| SBU-LOD | mIoU | Dark IoU | Bright IoU | 像素準確率 |
+| --- | --- | --- | --- | --- |
+| val | 0.856 | 0.763 | 0.948 | 0.956 |
+| test | 0.864 | 0.783 | 0.946 | 0.954 |
+
+LOD val 200 張（沒有標註，看暗區占比；每個模型用自己管線的輸入）：
+
+| | 舊模型（Linear TM） | 新模型（降噪後 16-bit） |
+| --- | --- | --- |
+| 暗區占比 平均 / 中位數 | 0.056 / 0.000 | 0.174 / 0.099 |
+| 暗區 < 1% 的張數 | 127 | 14 |
+
+兩者遮罩的平均 IoU 0.124。
+
+### 新管線各算子單獨的延遲（RTX 5070 Laptop，1200×800，batch 1，單一 stream，100 次中位數）
+
+| 算子 | 時間 |
+| --- | --- |
+| `decode_tensor` | 0.35 ms |
+| 降噪（`denoise`） | 3.9 ms |
+| `clahe_hbd` | 2.5 ms |
+| 分割輸入編碼 | 0.5 ms |
+| 分割（letterbox → TensorRT FP16 → 還原 → argmax），舊 / 新 engine | 4.4–5.4 / 4.5–7.2 ms（三次量測） |
+| 遮罩高斯模糊 | 2.3 ms |
+| 融合 | 0.2 ms |
+| Reinhard | 1.3 ms |
+
+雜訊估計（numpy，628 ms）不含在內，見已知問題 7。CLAHE 與分割兩支重疊時，理論上約 14 ms。
 
 （新的結果記在這裡，不覆蓋 README 的論文表格。）
 
@@ -193,6 +230,7 @@
 
 | 日期 | 決策 | 理由 |
 | --- | --- | --- |
+| 2026-12-06 | **HBD 暗區分割用 ultralytics-hbd 訓練，DataLoader 1 個 worker**（#42）：`scripts/train_segmenter.py`，`PYTHONPATH=D:/AIProject/ultralytics`。設定沿用舊模型（AdamW、lr0 0.001667、batch 32、640、patience 15），只做幾何增強，從 Cityscapes 預訓練權重開始 | PyPI 的 ultralytics 會把 16-bit 影像讀成 8-bit。Windows 上每個 worker 約占 2 GB 認可記憶體，多個 worker 會超過認可上限（錯誤 1455），表面上是 `CUDNN_STATUS_EXECUTION_FAILED`；1 個 worker 時每個 epoch 約 110 秒，可以接受。顏色與亮度是要模擬的條件，所以不做色彩增強 |
 | 2026-12-06 | **逆向 ISP 的條件改從 normal 配對量**（#52）：`scripts/lod_pairs.py conditions`，每組可用的 train 配對給一列條件。<br>• `a`：以 `RAW_normal` 為乾淨影像跑 `sensor_noise`，調到加上的雜訊在 G 的分組變異數等於暗圖扣掉紋理後的雜訊（`rmvaes.pairs.bayer_slope`）。<br>• 白平衡：相機 JPEG 對 RAW（`camera_white_balance`），量不到的借其他配對的。<br>• 亮度：`RAW_normal` 的線性亮度中位數。<br>取代 `measure_conditions`（單張影像的模擬校正，保留但不再使用）。 | 單張影像分不開雜訊與紋理，`a` 高估約一倍；配對相減後場景消失，三個讀數聯立就能扣掉紋理。<br>白平衡要的是「相機自己套了多少」，相機 JPEG 正好是答案；gray-world 量的是場景平均顏色。<br>暗圖與亮圖的 G 平均差 2%（中位數），曝光比可信，亮度可以從雜訊少的亮圖量。 |
 | 2026-12-06 | **去馬賽克改成方向式**（#52）：`rmvaes.unprocess.demosaic` 的 `"directional"`。綠色沿列、沿行各用 Hamilton-Adams 內插（夾在兩個綠色鄰居之間，同 LibRaw 的 ULIM），R、B 由色差內插，逐像素取局部變化較小的方向（AHD 用 CIELab 同質度，這裡用 3×3 平均的變化量代替）。感測器解析度上分成 1,024 列的條帶做（重疊 16 列，結果完全相同），GPU 峰值 3.2 → 1.5 GB | 真實雜訊在相機空間的相關是 RG 0.77、RB 0.33、GB 0.55；色差內插的 RB 是 0.62，方向式是 0.33，三個相關都對上，B 的變異數也從 0.74 倍變成 0.94 倍。代價是 R 在 LOD 域從 1.13 倍變成 1.43 倍（已知問題 3），以結構正確優先 |
 | 2026-12-06 | **相機白平衡只用接近灰色、截 0 少的區塊**（#52）：16×16 區塊，JPEG 的 (max − min) / max ≤ 0.3、RAW 截在 0 的像素 ≤ 10%，至少 30 塊，各通道取比值的中位數 | 相機的 Picture Style 會增加飽和度，有顏色的區塊比值隨顏色變；灰色區塊不受影響。原本「區塊內不得有 0」只剩 0.7% 的區塊。截 0 的門檻從 100% 收到 0% 時，R 從 1.77 降到 1.62、B 從 1.55 升到 1.77：暗區塊受截 0 抬升影響。取 10% 折衷，差距在 ±5–7% |

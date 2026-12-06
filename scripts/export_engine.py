@@ -1,18 +1,22 @@
 """Export the dark-region segmenter to an FP16 TensorRT engine for this GPU.
 
-The engine is dynamic, FP16, and written beside ``weights/yolo26n-sem-dark.pt``.
-It only runs on the GPU that built it. Run this once after installing TensorRT:
+The engine is dynamic, FP16, and written beside the weights, by default
+``weights/yolo26n-sem-dark.pt``. It only runs on the GPU that built it. Run
+this once after installing TensorRT:
 
-    uv run python scripts/export_engine.py
+    uv run python scripts/export_engine.py [--weights other.pt]
 """
 
 from __future__ import annotations
+
+import argparse
+from pathlib import Path
 
 import torch
 import ultralytics.engine.exporter as exporter
 from ultralytics import YOLO
 
-from rmvaes.paths import SEGMENTER_WEIGHTS as WEIGHTS
+from rmvaes.paths import SEGMENTER_WEIGHTS
 
 _CHECK_VERSION = exporter.check_version
 
@@ -56,11 +60,14 @@ def _export_onnx(*args: object, **kwargs: object):
 
 def main() -> None:
     """Build a dynamic FP16 engine for the rectangular letterboxes ``predict`` uses."""
-    if not WEIGHTS.is_file():
-        raise FileNotFoundError(WEIGHTS)
+    parser = argparse.ArgumentParser(description="把暗區分割模型匯出成這張 GPU 的 FP16 TensorRT engine（放在權重旁邊）")
+    parser.add_argument("--weights", default=SEGMENTER_WEIGHTS, type=Path, help="分割模型 .pt")
+    weights = parser.parse_args().weights
+    if not weights.is_file():
+        raise FileNotFoundError(weights)
     exporter.check_version = _keep_logits
     torch.onnx.export = _export_onnx
-    model = YOLO(str(WEIGHTS))
+    model = YOLO(str(weights))
     exported = model.export(format="engine", half=True, dynamic=True, imgsz=640, batch=1, device=0)
     print(f"engine: {exported}")
 

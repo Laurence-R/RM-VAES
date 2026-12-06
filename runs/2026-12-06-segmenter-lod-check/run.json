@@ -1,0 +1,17 @@
+{
+  "name": "2026-12-06-segmenter-lod-check",
+  "experiment": "segmenter",
+  "status": "finished",
+  "started_at": "2026-12-06T06:02:47+08:00",
+  "finished_at": "2026-12-06T06:05:11+08:00",
+  "duration_s": 143.6,
+  "argv": [
+    "scripts/check_segmenter_lod.py",
+    "--weights",
+    "runs/2026-12-06-segmenter-hbd/train/weights/best.pt",
+    "--data-root",
+    "D:/datasets"
+  ],
+  "tags": {},
+  "error": null
+}

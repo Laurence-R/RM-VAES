@@ -1,0 +1,10 @@
+{
+  "weights": "runs\\2026-12-06-segmenter-hbd\\train\\weights\\best.pt",
+  "old_weights": "D:\\AIProject\\RM-VAES\\weights\\yolo26n-sem-dark.pt",
+  "split": "val",
+  "frames": 200,
+  "ultralytics": "8.4.218",
+  "imgsz": 640,
+  "old_input": "linear_tm_gpu(RAW_dark / 65535), float",
+  "new_input": "decode -> denoise_image -> BT.709 encode, 16-bit"
+}

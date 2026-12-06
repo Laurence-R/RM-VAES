@@ -24,7 +24,7 @@ import torch
 import torch.nn.functional as F
 
 from rmvaes.config import DENOISE_EPS, DENOISE_RADIUS
-from rmvaes.noise import NoiseFit
+from rmvaes.noise import NoiseFit, estimate_image_noise
 
 _SQRT_3_2 = math.sqrt(1.5)
 
@@ -221,3 +221,21 @@ def denoise(
     v = gat(x, a, b)
     smooth = guided_filter(v.mean(dim=1, keepdim=True), v, radius, eps)
     return gat_inverse(smooth, a, b).clamp(0.0, 1.0)
+
+
+def denoise_image(linear: np.ndarray, device: torch.device | str = "cpu") -> torch.Tensor:
+    """Estimate one frame's noise and denoise it, the way the new pipeline does.
+
+    Args:
+        linear: Decoded linear frame, ``(H, W, 3)`` RGB.
+        device: Where to denoise.
+
+    Returns:
+        denoised: Shape ``(1, 3, H, W)``, float32, in ``[0, 1]``.
+
+    Raises:
+        ValueError: The noise cannot be estimated (too few usable pixels).
+    """
+    a, b = noise_params([estimate_image_noise(np.asarray(linear, dtype=np.float32))])
+    x = torch.from_numpy(np.ascontiguousarray(linear, dtype=np.float32)).permute(2, 0, 1)[None].to(device)
+    return denoise(x, a.to(device), b.to(device))

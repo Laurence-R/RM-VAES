@@ -1,0 +1,14 @@
+{
+  "lod-val": {
+    "overall": {
+      "old_dark_mean": 0.05580896875000001,
+      "old_dark_median": 2.0833333333333336e-05,
+      "old_empty_frames": 127.0,
+      "new_dark_mean": 0.17439465104166665,
+      "new_dark_median": 0.09948125,
+      "new_empty_frames": 14.0,
+      "agreement_iou_mean": 0.12416086252778114
+    },
+    "per_class": {}
+  }
+}

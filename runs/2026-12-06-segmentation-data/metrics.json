@@ -1,0 +1,26 @@
+{
+  "train": {
+    "overall": {
+      "images": 3677.0,
+      "not_denoised": 10.0,
+      "dark_share_mean": 0.17159174604320418
+    },
+    "per_class": {}
+  },
+  "val": {
+    "overall": {
+      "images": 408.0,
+      "not_denoised": 1.0,
+      "dark_share_mean": 0.1690814373159165
+    },
+    "per_class": {}
+  },
+  "test": {
+    "overall": {
+      "images": 638.0,
+      "not_denoised": 1.0,
+      "dark_share_mean": 0.1909514678651965
+    },
+    "per_class": {}
+  }
+}
