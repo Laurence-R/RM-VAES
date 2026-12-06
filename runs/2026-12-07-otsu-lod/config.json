@@ -1,0 +1,7 @@
+{
+  "weights": "D:\\AIProject\\RM-VAES\\weights\\yolo26n-sem-dark-hbd.pt",
+  "split": "val",
+  "frames": 200,
+  "otsu_bins": 1024,
+  "input": "decode -> fast noise estimate -> denoise (as rmvaes.pipeline)"
+}
