@@ -10,7 +10,8 @@ import argparse
 from rmvaes.benchmark import E2E_LABEL, STAGE_ORDER, collect_timings, save_charts, stage_percentile
 from rmvaes.device import get_device
 from rmvaes.io import get_image_paths
-from rmvaes.paths import SEGMENTER_WEIGHTS
+from rmvaes.paths import PROTECTOR_WEIGHTS, SEGMENTER_WEIGHTS
+from rmvaes.protector import load_protector
 from rmvaes.segmenter import load_segmenter
 
 
@@ -36,6 +37,8 @@ def parse_args() -> argparse.Namespace:
         help="先估好每張的雜訊再計時（像影片的後續幀），雜訊估計不計入",
     )
     parser.add_argument("--no-denoise", action="store_true", help="不估雜訊也不降噪（#59 的消融）")
+    parser.add_argument("--protect", action="store_true", help="加上 YOLO-seg 物體保護（#57 的消融）")
+    parser.add_argument("--protector", default=str(PROTECTOR_WEIGHTS), help="物體保護模型 .pt")
     return parser.parse_args()
 
 
@@ -61,8 +64,9 @@ def main() -> None:
     model = load_segmenter(args.weights)
     model.to(device)
 
+    protector = load_protector(args.protector) if args.protect else None
     timings, resources = collect_timings(
-        selected, model, device, reuse_noise=args.reuse_noise, denoise=not args.no_denoise
+        selected, model, device, reuse_noise=args.reuse_noise, denoise=not args.no_denoise, protector=protector
     )
     if not timings:
         print("沒有成功計時的影像，結束。")

@@ -20,9 +20,12 @@ from rmvaes.io import (
     upload_to_gpu,
 )
 from rmvaes.pipeline import process_batch_gpu
+from rmvaes.protector import Protector
 
 
-def run_gpu_pipeline(gpu_images: list[torch.Tensor], model: YOLO, denoise: bool = True) -> list[torch.Tensor]:
+def run_gpu_pipeline(
+    gpu_images: list[torch.Tensor], model: YOLO, denoise: bool = True, protector: Protector | None = None
+) -> list[torch.Tensor]:
     """Process every GPU-resident HDR image.
 
     Same-size images are stacked and run as one batch; each image still gets
@@ -32,18 +35,19 @@ def run_gpu_pipeline(gpu_images: list[torch.Tensor], model: YOLO, denoise: bool 
         gpu_images: BT.709-encoded RGB tensors of shape (3, H, W) already on GPU.
         model: High-bit-depth segmenter on the same device.
         denoise: ``False`` skips the noise estimate and the denoiser.
+        protector: Object protector, or ``None``.
 
     Returns:
         outputs: Fused high-bit-depth tensors of shape (3, H, W) still on GPU.
     """
     batch = stack_same_size(gpu_images)
     if batch is not None:
-        fused = process_batch_gpu(batch, model, denoise)
+        fused = process_batch_gpu(batch, model, denoise, protector)
         return list(fused.unbind(dim=0))
 
     outputs: list[torch.Tensor] = []
     for hdr in tqdm(gpu_images, desc="GPU 前處理"):
-        outputs.append(process_batch_gpu(hdr.unsqueeze(0), model, denoise)[0])
+        outputs.append(process_batch_gpu(hdr.unsqueeze(0), model, denoise, protector)[0])
     return outputs
 
 
@@ -53,6 +57,7 @@ def process_image_chunk(
     device: torch.device,
     output_folder: str,
     denoise: bool = True,
+    protector: Protector | None = None,
 ) -> int:
     """Load, process, and save one chunk, then free its tensors.
 
@@ -62,6 +67,7 @@ def process_image_chunk(
         device: Compute device.
         output_folder: Directory for the 16-bit PNG outputs.
         denoise: ``False`` skips the noise estimate and the denoiser.
+        protector: Object protector, or ``None``.
 
     Returns:
         count: Number of images written.
@@ -72,7 +78,7 @@ def process_image_chunk(
 
     gpu_images = upload_to_gpu(cpu_images, device)
     del cpu_images
-    gpu_outputs = run_gpu_pipeline(gpu_images, model, denoise)
+    gpu_outputs = run_gpu_pipeline(gpu_images, model, denoise, protector)
     del gpu_images
     save_hbd_images(gpu_outputs, valid_paths, output_folder)
     count = len(valid_paths)
@@ -89,6 +95,7 @@ def process_folder(
     pattern: str = "*.png",
     chunk_size: int = CHUNK_SIZE,
     denoise: bool = True,
+    protector: Protector | None = None,
 ) -> int:
     """Run the pipeline over every matching image in a folder.
 
@@ -100,6 +107,7 @@ def process_folder(
         pattern: Glob for input file names. Default ``*.png``.
         chunk_size: Images held in memory at once. Default 32.
         denoise: ``False`` skips the noise estimate and the denoiser.
+        protector: Object protector, or ``None``.
 
     Returns:
         written: Number of images written.
@@ -116,7 +124,7 @@ def process_folder(
     start_time = time.time()
     for index, chunk in enumerate(chunks, start=1):
         print(f"\n第 {index}/{len(chunks)} 輪（{len(chunk)} 張）")
-        written += process_image_chunk(chunk, model, device, output_folder, denoise)
+        written += process_image_chunk(chunk, model, device, output_folder, denoise, protector)
     elapsed = time.time() - start_time
     print(f"\n已處理 {written} 張影像，輸出至 {output_folder}，耗時 {elapsed:.1f} 秒。")
     return written

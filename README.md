@@ -44,6 +44,7 @@ RAW_dark → 還原線性 → 雜訊估計 → 降噪 ─┬─ 高位元 CLAHE 
    $$O = I\times(1-W)+I_{CLAHE}\times W$$
 
    $I$ 是降噪後的影像。舊版遮罩的高斯模糊拿掉了：雙線性內插的機率本身就有平滑的邊界，大於 0.5 的地方正好是 argmax 判成暗區的像素。
+6. **物體保護（選用，#57 的消融）。** `process_batch(..., protector=load_protector())` 在第三條 stream 上用 COCO 預訓練的 YOLO26n-seg（end2end TensorRT engine）讀和暗區分割相同的輸入，把信心 > 0.1 的實例遮罩合成軟遮罩 $M$，融合改用 $W' = W\times(1-M)$，讓暗色物體不被 CLAHE 改動。
 
 | 參數 | 值 |
 | --- | --- |
@@ -230,6 +231,7 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 | `weights/yolo26n-sem-dark-hbd.pt` | HBD 暗區分割（#42），執行管線時必備 |
 | `weights/yolo26n-sem-dark.pt` | IMP2026 的暗部分割，只有對照方法 `l-r` 用 |
 | `weights/*.engine` | `scripts/export_engine.py --weights <pt>` 產生在 `.pt` 旁邊，推論時實際載入 |
+| `weights/yolo26n-seg.pt` | 物體保護（#57）的 COCO 預訓練 YOLO26n-seg，選用。不進版控，`scripts/export_engine.py --protector` 會自動下載並匯出 engine |
 | `weights/yolo26n-sem.pt` | 微調分割模型時的預訓練起點，執行時不載入 |
 | `weights/yolo26n.pt` | YOLO26n 偵測權重，執行時不載入。不進版控，ultralytics 會依名稱自動下載 |
 | `third_party/SCI/TPAMI/weights/weights_1_3500.pt` | SCI++ 官方權重，隨 submodule 取得 |
@@ -248,6 +250,8 @@ uv run python scripts/export_engine.py
 
 ```bash
 uv run python scripts/run_pipeline.py                     # 可加 --input / --output / --chunk-size
+uv run python scripts/export_engine.py --protector        # 物體保護的 engine，只在要用 --protect 時需要
+uv run python scripts/run_pipeline.py --protect           # 加上物體保護（#57 的消融）；--no-denoise：不降噪（#59）
 ```
 
 在自己的程式裡呼叫：
@@ -269,6 +273,7 @@ nxt = process_batch(next_hdr, model, noise=result.noise)   # 影片：重用雜�
 uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-charts --limit 100
 # 加 --reuse-noise：雜訊估計先做好、不計時，相當於影片後續幀
 # 加 --no-denoise：不估雜訊也不降噪（#59 的消融）
+# 加 --protect：加上物體保護（#57 的消融）
 ```
 
 ### 資料集與評估模組

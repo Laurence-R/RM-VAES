@@ -180,10 +180,11 @@ def _read_engine_header(path: Path) -> tuple[int, dict]:
 
 
 class _SegmenterEngine:
-    """One static FP16 TensorRT engine bound to persistent GPU buffers.
+    """One FP16 TensorRT engine bound to persistent GPU buffers.
 
     Inference is ``execute_async_v3`` on the caller's current CUDA stream.
     The context is not synchronized, so a CLAHE stream can run at the same time.
+    The dark segmenter has one output; the object protector (#57) has two.
     """
 
     def __init__(self, path: Path, device: torch.device) -> None:
@@ -194,7 +195,7 @@ class _SegmenterEngine:
             device: CUDA device that will own the buffers.
 
         Raises:
-            RuntimeError: TensorRT is missing, or the engine does not expose one input and one output.
+            RuntimeError: TensorRT is missing, or the engine does not expose one input and at least one output.
         """
         try:
             import tensorrt as trt
@@ -216,24 +217,21 @@ class _SegmenterEngine:
         self.runtime = runtime
         self.engine = engine
         input_name = None
-        output_name = None
         input_dtype = None
-        output_dtype = None
         input_shape = None
+        output_names: list[str] = []
+        output_dtypes: list[torch.dtype] = []
         for index in range(engine.num_io_tensors):
             name = engine.get_tensor_name(index)
-            is_input = engine.get_tensor_mode(name) == trt.TensorIOMode.INPUT
-            if is_input:
+            if engine.get_tensor_mode(name) == trt.TensorIOMode.INPUT:
                 input_name = name
                 input_dtype = _torch_dtype(engine.get_tensor_dtype(name), trt)
                 input_shape = tuple(engine.get_tensor_shape(name))
-            elif output_name is None:
-                output_name = name
-                output_dtype = _torch_dtype(engine.get_tensor_dtype(name), trt)
             else:
-                raise RuntimeError(f"{path} 有多於一個輸出（{output_name}, {name}）。")
+                output_names.append(name)
+                output_dtypes.append(_torch_dtype(engine.get_tensor_dtype(name), trt))
 
-        if input_name is None or output_name is None or input_shape is None:
+        if input_name is None or not output_names or input_shape is None:
             raise RuntimeError(f"{path} 缺少輸入或輸出 binding。")
 
         dynamic = any(dim < 0 for dim in input_shape)
@@ -241,21 +239,42 @@ class _SegmenterEngine:
             input_shape = tuple(engine.get_tensor_profile_shape(input_name, 0)[1])
             if not context.set_input_shape(input_name, input_shape):
                 raise RuntimeError(f"{path} 無法設定最佳輸入形狀 {input_shape}。")
-        output_shape = tuple(context.get_tensor_shape(output_name))
-        if any(dim < 0 for dim in output_shape):
-            raise RuntimeError(f"{path} 的輸出形狀仍是動態的：{output_shape}。")
 
         self.context = context
         self.dynamic = dynamic
         self.input_name = input_name
-        self.output_name = output_name
+        self.output_names = output_names
+        self.output_dtypes = output_dtypes
         # Buffers must be normal tensors: the engine may be built under
         # inference_mode on one thread and fed from the mask-branch thread,
         # where inference_mode (thread-local) is off and in-place copies into
         # inference tensors are rejected.
         with torch.inference_mode(False):
             self.input = torch.empty(input_shape, dtype=input_dtype, device=device)
-            self.output = torch.empty(output_shape, dtype=output_dtype, device=device)
+        self._allocate_outputs(path)
+
+    def _allocate_outputs(self, path: Path | str = "engine") -> None:
+        """Allocate one buffer per output for the current input shape.
+
+        Args:
+            path: Engine name for the error message.
+
+        Raises:
+            RuntimeError: An output shape is still dynamic.
+        """
+        outputs = []
+        for name, dtype in zip(self.output_names, self.output_dtypes):
+            shape = tuple(self.context.get_tensor_shape(name))
+            if any(dim < 0 for dim in shape):
+                raise RuntimeError(f"{path} 的輸出形狀仍是動態的：{shape}。")
+            with torch.inference_mode(False):
+                outputs.append(torch.empty(shape, dtype=dtype, device=self.input.device))
+        self.outputs = outputs
+
+    @property
+    def output(self) -> torch.Tensor:
+        """The first output buffer."""
+        return self.outputs[0]
 
     def infer(self, image: torch.Tensor) -> torch.Tensor:
         """Enqueue one letterboxed image on the current CUDA stream.
@@ -265,7 +284,21 @@ class _SegmenterEngine:
                 rectangular letterbox and must sit inside the engine profile.
 
         Returns:
-            output: Engine output buffer. Valid on this stream until the next ``infer`` call.
+            output: The first output buffer. Valid on this stream until the next ``infer`` call.
+
+        Raises:
+            RuntimeError: The image shape does not match the engine, or enqueue fails.
+        """
+        return self.infer_all(image)[0]
+
+    def infer_all(self, image: torch.Tensor) -> list[torch.Tensor]:
+        """Like :meth:`infer`, returning every output buffer in binding order.
+
+        Args:
+            image: RGB tensor of shape (1, 3, H, W), values in [0, 1].
+
+        Returns:
+            outputs: The output buffers, valid on this stream until the next call.
 
         Raises:
             RuntimeError: The image shape does not match the engine, or enqueue fails.
@@ -275,17 +308,17 @@ class _SegmenterEngine:
         if tuple(image.shape) != tuple(self.input.shape):
             if not self.dynamic or not self.context.set_input_shape(self.input_name, tuple(image.shape)):
                 raise RuntimeError(f"engine 輸入形狀 {tuple(self.input.shape)}，收到 {tuple(image.shape)}。")
-            out_shape = tuple(self.context.get_tensor_shape(self.output_name))
             with torch.inference_mode(False):
                 self.input = torch.empty(tuple(image.shape), dtype=self.input.dtype, device=self.input.device)
-                self.output = torch.empty(out_shape, dtype=self.output.dtype, device=self.output.device)
+            self._allocate_outputs()
         self.input.copy_(image)
         self.context.set_tensor_address(self.input_name, int(self.input.data_ptr()))
-        self.context.set_tensor_address(self.output_name, int(self.output.data_ptr()))
+        for name, buffer in zip(self.output_names, self.outputs):
+            self.context.set_tensor_address(name, int(buffer.data_ptr()))
         stream = torch.cuda.current_stream(self.input.device)
         if not self.context.execute_async_v3(stream.cuda_stream):
             raise RuntimeError("TensorRT execute_async_v3 失敗。")
-        return self.output
+        return self.outputs
 
 
 def engine_path(model: YOLO) -> Path:
@@ -314,10 +347,26 @@ def _engine_for(model: YOLO, device: torch.device) -> _SegmenterEngine:
     Raises:
         FileNotFoundError: The engine has not been exported on this GPU.
     """
-    path = engine_path(model)
+    return _engine_at(engine_path(model), device)
+
+
+def _engine_at(path: Path, device: torch.device, export_hint: str = "") -> _SegmenterEngine:
+    """Load and cache the engine stored at ``path``.
+
+    Args:
+        path: ``.engine`` file.
+        device: CUDA device for the bindings.
+        export_hint: Extra arguments of ``scripts/export_engine.py`` shown in the error.
+
+    Returns:
+        engine: Cached runner.
+
+    Raises:
+        FileNotFoundError: The engine has not been exported on this GPU.
+    """
     if not path.is_file():
         raise FileNotFoundError(
-            f"找不到 TensorRT engine：{path}。請先執行：uv run python scripts/export_engine.py"
+            f"找不到 TensorRT engine：{path}。請先執行：uv run python scripts/export_engine.py{export_hint}"
         )
     key = str(path.resolve())
     engine = _ENGINE_CACHE.get(key)

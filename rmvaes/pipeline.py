@@ -2,7 +2,8 @@
 
     RAW_dark (BT.709-encoded) → linearize → noise estimate → denoise
         ├─ high-bit-depth CLAHE ─────────────────────────────┐
-        └─ dark segmentation → bilinear soft weight W ───────┴─ fusion → BT.709 encode
+        ├─ dark segmentation → bilinear soft weight W ───────┼─ fusion → BT.709 encode
+        └─ (optional) object protector → object mask M ──────┘   with W' = W × (1 − M)
 
 The network only draws the dark-region weight; pixels are changed by the
 denoiser and the CLAHE. Fusion is ``O = I · (1 − W) + I_CLAHE · W`` on the
@@ -12,8 +13,9 @@ no Reinhard or Linear tone mapping). The output stays high bit depth: float
 RGB in ``[0, 1]``, BT.709-encoded like ``RAW_dark``, for the HBD detector.
 
 On CUDA the CLAHE and the segmentation run on two streams after the shared
-denoise; neither copies to the host, so both are queued from the calling
-thread. :func:`process_batch` is the single entry point; the
+denoise, and the object protector (#57), when given, on a third that starts
+once the segmentation stream has encoded its input. None of them copies to
+the host, so all are queued from the calling thread. :func:`process_batch` is the single entry point; the
 ``process_batch_*`` helpers are thin views of it.
 """
 
@@ -32,6 +34,7 @@ from rmvaes.encoding import decode_tensor, encode_tensor
 from rmvaes.enhance import fuse_hdr_gpu
 from rmvaes.noise import NoiseFit
 from rmvaes.noise_gpu import estimate_noise_fast
+from rmvaes.protector import Protector, detect_objects
 from rmvaes.segmenter import extract_dark_weights
 
 STAGE_NAMES = (
@@ -39,13 +42,14 @@ STAGE_NAMES = (
     "Noise Estimation",
     "Denoise",
     "Dark Segmentation",
+    "Object Protection",
     "CLAHE",
     "Fusion",
 )
 """Keys of :attr:`PipelineResult.stages`, in graph order."""
 
-_BRANCH_STREAMS: dict[str, tuple[torch.cuda.Stream, torch.cuda.Stream]] = {}
-_MASK_POOLS: dict[str, torch.cuda.MemPool] = {}
+_BRANCH_STREAMS: dict[str, tuple[torch.cuda.Stream, torch.cuda.Stream, torch.cuda.Stream]] = {}
+_BRANCH_POOLS: dict[str, torch.cuda.MemPool] = {}
 
 
 class NoiseParams(NamedTuple):
@@ -69,11 +73,14 @@ class PipelineResult(NamedTuple):
     Attributes:
         fused: High-bit-depth RGB of shape (N, 3, H, W), float32 in ``[0, 1]``, BT.709-encoded.
         clahe: BT.709-encoded CLAHE branch, or ``None`` without previews.
-        mask: Dark-region weight of shape (N, 1, H, W), 1 = dark, or ``None`` without previews.
+        mask: Fusion weight of shape (N, 1, H, W), 1 = dark (``W'`` with a
+            protector), or ``None`` without previews.
         noise: The noise parameters used, or ``None`` without denoising. Pass
             them back as ``noise=`` to reuse them on later frames of the same video.
         stages: Stage name to milliseconds. Empty unless profiling on CUDA.
         wall_ms: End-to-end GPU wall-clock time, or ``None`` unless profiling on CUDA.
+        objects: Object mask ``M`` of the protector, shape (N, 1, H, W), or
+            ``None`` without previews or without a protector.
     """
 
     fused: torch.Tensor
@@ -82,6 +89,7 @@ class PipelineResult(NamedTuple):
     noise: NoiseParams | None
     stages: dict[str, float]
     wall_ms: float | None
+    objects: torch.Tensor | None = None
 
 
 def estimate_noise_params(
@@ -137,43 +145,44 @@ def _denoise(linear: torch.Tensor, noise: NoiseParams) -> torch.Tensor:
     return torch.where(noise.valid[:, None, None, None], smooth, linear)
 
 
-def _mask_pool(device: torch.device) -> torch.cuda.MemPool:
-    """Return the segmentation stream's private caching pool.
+def _branch_pool(device: torch.device, branch: str) -> torch.cuda.MemPool:
+    """Return a branch stream's private caching pool.
 
     The default pool recycles a block onto whichever stream allocates next and
     makes that stream wait for the previous one. CLAHE and the segmenter would
-    then run one after the other. A private pool keeps the mask blocks off that
-    queue.
+    then run one after the other. Private pools for the segmentation and the
+    protector streams keep their blocks off that queue.
 
     Args:
         device: CUDA device that owns the pool.
+        branch: ``"mask"`` or ``"protect"``.
 
     Returns:
-        pool: Cached memory pool for this device.
+        pool: Cached memory pool for this device and branch.
     """
-    key = str(device)
-    pool = _MASK_POOLS.get(key)
+    key = f"{device}:{branch}"
+    pool = _BRANCH_POOLS.get(key)
     if pool is None:
         pool = torch.cuda.MemPool()
-        _MASK_POOLS[key] = pool
+        _BRANCH_POOLS[key] = pool
     return pool
 
 
-def _branch_streams(device: torch.device) -> tuple[torch.cuda.Stream, torch.cuda.Stream]:
-    """Return the reused CLAHE stream and segmentation stream for a CUDA device.
+def _branch_streams(device: torch.device) -> tuple[torch.cuda.Stream, torch.cuda.Stream, torch.cuda.Stream]:
+    """Return the reused CLAHE, segmentation and protector streams for a CUDA device.
 
     Args:
-        device: CUDA device that owns both streams.
+        device: CUDA device that owns the streams.
 
     Returns:
-        streams: ``(clahe_stream, mask_stream)``.
+        streams: ``(clahe_stream, mask_stream, protect_stream)``.
     """
     key = str(device)
-    pair = _BRANCH_STREAMS.get(key)
-    if pair is None:
-        pair = (torch.cuda.Stream(device=device), torch.cuda.Stream(device=device))
-        _BRANCH_STREAMS[key] = pair
-    return pair
+    streams = _BRANCH_STREAMS.get(key)
+    if streams is None:
+        streams = tuple(torch.cuda.Stream(device=device) for _ in range(3))
+        _BRANCH_STREAMS[key] = streams
+    return streams
 
 
 def _open_span(profile: bool, stream: torch.cuda.Stream) -> tuple[torch.cuda.Event | None, torch.cuda.Event | None]:
@@ -240,7 +249,12 @@ def _denoise_stage(linear: torch.Tensor, noise: NoiseParams | None, denoise: boo
 
 
 def _process_batch_sequential(
-    hdr_batch: torch.Tensor, model: YOLO, noise: NoiseParams | None, previews: bool, denoise: bool = True
+    hdr_batch: torch.Tensor,
+    model: YOLO,
+    noise: NoiseParams | None,
+    previews: bool,
+    denoise: bool = True,
+    protector: Protector | None = None,
 ) -> PipelineResult:
     """Run the preprocessing graph on one stream.
 
@@ -252,18 +266,23 @@ def _process_batch_sequential(
         noise: Noise parameters to reuse, or ``None`` to estimate them.
         previews: Also return the CLAHE branch and the dark-region weight.
         denoise: ``False`` skips the noise estimate and the denoiser.
+        protector: Object protector, or ``None`` to fuse with ``W`` itself.
 
     Returns:
         result: Fused image, optional previews, the noise parameters, and no timing.
     """
     linear = decode_tensor(hdr_batch.float())
     denoised, noise = _denoise_stage(linear, noise, denoise)
-    weight = extract_dark_weights(encode_tensor(denoised), model)
+    encoded = encode_tensor(denoised)
+    weight = extract_dark_weights(encoded, model)
+    objects = detect_objects(encoded, protector).mask if protector is not None else None
     clahe = clahe_hbd(denoised)
+    if objects is not None:
+        weight = weight * (1 - objects)
     fused = encode_tensor(fuse_hdr_gpu(clahe, denoised, weight))
     if not previews:
         return PipelineResult(fused, None, None, noise, {}, None)
-    return PipelineResult(fused, encode_tensor(clahe), weight, noise, {}, None)
+    return PipelineResult(fused, encode_tensor(clahe), weight, noise, {}, None, objects)
 
 
 def _process_batch_cuda(
@@ -273,8 +292,9 @@ def _process_batch_cuda(
     profile: bool,
     previews: bool,
     denoise: bool = True,
+    protector: Protector | None = None,
 ) -> PipelineResult:
-    """Denoise on the caller stream, overlap CLAHE with segmentation, then fuse.
+    """Denoise on the caller stream, overlap CLAHE, segmentation and protection, then fuse.
 
     Args:
         hdr_batch: BT.709-encoded RGB tensor of shape (N, 3, H, W) on CUDA.
@@ -284,13 +304,14 @@ def _process_batch_cuda(
         profile: Record per-stage and wall-clock CUDA events.
         previews: Also return the CLAHE branch and the dark-region weight.
         denoise: ``False`` skips the noise estimate and the denoiser.
+        protector: Object protector, or ``None`` to fuse with ``W`` itself.
 
     Returns:
         result: Fused image, optional previews, the noise parameters, and optional timing.
     """
     device = hdr_batch.device
     current = torch.cuda.current_stream(device)
-    clahe_stream, mask_stream = _branch_streams(device)
+    clahe_stream, mask_stream, protect_stream = _branch_streams(device)
     wall_start, wall_end = _open_span(profile, current)
 
     linear_start, linear_end = _open_span(profile, current)
@@ -306,10 +327,22 @@ def _process_batch_cuda(
 
     clahe_stream.wait_stream(current)
     mask_stream.wait_stream(current)
-    with torch.cuda.stream(mask_stream), torch.cuda.use_mem_pool(_mask_pool(device)):
+    with torch.cuda.stream(mask_stream), torch.cuda.use_mem_pool(_branch_pool(device, "mask")):
         seg_start, seg_end = _open_span(profile, mask_stream)
-        weight = extract_dark_weights(encode_tensor(denoised), model)
+        encoded = encode_tensor(denoised)
+        encoded_ready = torch.cuda.Event()
+        encoded_ready.record(mask_stream)
+        weight = extract_dark_weights(encoded, model)
         _close_span(seg_end, mask_stream)
+    objects = None
+    protect_start = protect_end = None
+    if protector is not None:
+        protect_stream.wait_event(encoded_ready)
+        with torch.cuda.stream(protect_stream), torch.cuda.use_mem_pool(_branch_pool(device, "protect")):
+            protect_start, protect_end = _open_span(profile, protect_stream)
+            objects = detect_objects(encoded, protector).mask
+            _close_span(protect_end, protect_stream)
+        encoded.record_stream(protect_stream)
     with torch.cuda.stream(clahe_stream):
         clahe_start, clahe_end = _open_span(profile, clahe_stream)
         clahe = clahe_hbd(denoised)
@@ -321,26 +354,33 @@ def _process_batch_cuda(
     current.wait_stream(mask_stream)
     clahe.record_stream(current)
     weight.record_stream(current)
+    if objects is not None:
+        current.wait_stream(protect_stream)
+        objects.record_stream(current)
 
     fuse_start, fuse_end = _open_span(profile, current)
+    if objects is not None:
+        weight = weight * (1 - objects)
     fused = encode_tensor(fuse_hdr_gpu(clahe, denoised, weight))
     _close_span(fuse_end, current)
     _close_span(wall_end, current)
     clahe_preview = encode_tensor(clahe) if previews else None
     mask = weight if previews else None
+    object_preview = objects if previews else None
 
     if not profile:
-        return PipelineResult(fused, clahe_preview, mask, noise, {}, None)
+        return PipelineResult(fused, clahe_preview, mask, noise, {}, None, object_preview)
     wall_end.synchronize()
     stages = {
         "Linearize": _elapsed_ms(linear_start, linear_end),
         "Noise Estimation": _elapsed_ms(noise_start, noise_end),
         "Denoise": _elapsed_ms(denoise_start, denoise_end),
         "Dark Segmentation": _elapsed_ms(seg_start, seg_end),
+        "Object Protection": _elapsed_ms(protect_start, protect_end),
         "CLAHE": _elapsed_ms(clahe_start, clahe_end),
         "Fusion": _elapsed_ms(fuse_start, fuse_end),
     }
-    return PipelineResult(fused, clahe_preview, mask, noise, stages, _elapsed_ms(wall_start, wall_end))
+    return PipelineResult(fused, clahe_preview, mask, noise, stages, _elapsed_ms(wall_start, wall_end), object_preview)
 
 
 def process_batch(
@@ -351,6 +391,7 @@ def process_batch(
     profile: bool = False,
     previews: bool = False,
     denoise: bool = True,
+    protector: Protector | None = None,
 ) -> PipelineResult:
     """Run the full high-bit-depth preprocessing graph on one batch.
 
@@ -365,6 +406,9 @@ def process_batch(
         previews: Also return the CLAHE branch and the dark-region weight.
         denoise: ``False`` skips the noise estimate and the denoiser, so CLAHE
             and the segmenter read the linear input (the #59 ablation).
+        protector: Object protector from :func:`rmvaes.protector.load_protector`;
+            objects it finds are taken out of the weight, ``W' = W × (1 − M)``
+            (the #57 ablation). ``None`` fuses with ``W``.
 
     Returns:
         result: See :class:`PipelineResult`. The fused image is identical
@@ -376,13 +420,17 @@ def process_batch(
     if not denoise and noise is not None:
         raise ValueError("不降噪時不能傳入 noise")
     if hdr_batch.device.type != "cuda":
-        return _process_batch_sequential(hdr_batch, model, noise, previews, denoise)
-    return _process_batch_cuda(hdr_batch, model, noise, profile=profile, previews=previews, denoise=denoise)
+        return _process_batch_sequential(hdr_batch, model, noise, previews, denoise, protector)
+    return _process_batch_cuda(
+        hdr_batch, model, noise, profile=profile, previews=previews, denoise=denoise, protector=protector
+    )
 
 
-def process_batch_gpu(hdr_batch: torch.Tensor, model: YOLO, denoise: bool = True) -> torch.Tensor:
+def process_batch_gpu(
+    hdr_batch: torch.Tensor, model: YOLO, denoise: bool = True, protector: Protector | None = None
+) -> torch.Tensor:
     """Return only the fused batch. See :func:`process_batch`."""
-    return process_batch(hdr_batch, model, denoise=denoise).fused
+    return process_batch(hdr_batch, model, denoise=denoise, protector=protector).fused
 
 
 def process_batch_profiled(

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from rmvaes.paths import REPO_ROOT, SEGMENTER_WEIGHTS
+from rmvaes.paths import PROTECTOR_WEIGHTS, REPO_ROOT, SEGMENTER_WEIGHTS
 
 pytestmark = pytest.mark.gpu
 
@@ -73,6 +73,33 @@ def test_without_denoising_the_two_paths_agree_and_skip_the_estimate(setup):
     assert streamed.noise is None
     assert torch.equal(streamed.fused, reference.fused)
     assert not torch.equal(streamed.fused, denoised.fused)
+
+
+@pytest.fixture(scope="module")
+def protector(setup):
+    engine = PROTECTOR_WEIGHTS.with_suffix(".engine")
+    if not engine.is_file():
+        pytest.skip(f"缺少 {engine.name}，先跑 scripts/export_engine.py --protector")
+    from rmvaes.protector import load_protector
+
+    return load_protector()
+
+
+def test_protection_on_a_third_stream_equals_the_single_stream_reference(setup, protector):
+    from rmvaes.pipeline import _process_batch_sequential, process_batch
+
+    model, hdrs = setup
+    batch = hdrs[0].unsqueeze(0)
+    with torch.inference_mode():
+        reference = _process_batch_sequential(batch, model, None, previews=True, protector=protector)
+        streamed = process_batch(batch, model, previews=True, protector=protector)
+        plain = process_batch(batch, model, previews=True)
+    assert torch.equal(streamed.fused, reference.fused)
+    assert torch.equal(streamed.mask, reference.mask)
+    assert torch.equal(streamed.objects, reference.objects)
+    assert float(streamed.objects.min()) >= 0 and float(streamed.objects.max()) <= 1
+    assert torch.equal(streamed.mask, plain.mask * (1 - streamed.objects))
+    assert plain.objects is None
 
 
 def test_dark_weight_is_a_probability(setup):

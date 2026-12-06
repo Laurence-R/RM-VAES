@@ -10,7 +10,8 @@ Outputs live in ``.regression/`` (git-ignored). ``compare`` exits non-zero on
 any difference. A pure refactor must report ``ALL IDENTICAL``; an intended
 algorithm change should be recorded again and noted in ``docs/STATUS.md``.
 Needs CUDA, the TensorRT engines of both segmenters (the HBD one and
-IMP2026's, for the ``l-r`` baseline), and a few LOD ``RAW_dark`` PNGs in
+IMP2026's, for the ``l-r`` baseline) and of the object protector
+(``scripts/export_engine.py --protector``), and a few LOD ``RAW_dark`` PNGs in
 ``input-images/``.
 """
 
@@ -26,6 +27,7 @@ from rmvaes.io import load_hdr_image
 from rmvaes.methods import imp2026_lr
 from rmvaes.paths import LEGACY_SEGMENTER_WEIGHTS, REPO_ROOT
 from rmvaes.pipeline import process_batch
+from rmvaes.protector import load_protector
 from rmvaes.segmenter import load_segmenter
 from rmvaes.tonemap import linear_tm_gpu, reinhard_tm_gpu
 
@@ -64,6 +66,9 @@ def collect(image_count: int) -> dict[str, np.ndarray]:
         shown = process_batch(hdrs[0].unsqueeze(0), model, previews=True)
         out["preview_clahe"], out["preview_mask"] = shown.clahe, shown.mask
         out["reused_noise"] = process_batch(hdrs[1 % len(hdrs)].unsqueeze(0), model, noise=shown.noise).fused
+        out["no_denoise"] = process_batch(hdrs[0].unsqueeze(0), model, denoise=False).fused
+        protected = process_batch(hdrs[0].unsqueeze(0), model, previews=True, protector=load_protector())
+        out["protected"], out["protected_objects"] = protected.fused, protected.objects
         out["imp2026_lr"] = imp2026_lr(hdrs[0].unsqueeze(0), legacy)
         out["linear"] = linear_tm_gpu(hdrs[0])
         out["reinhard"] = reinhard_tm_gpu(hdrs[0], gamma=2.2, intensity=0.5, color_adapt=0.3)
@@ -94,7 +99,7 @@ def main() -> None:
             continue
         diff = float(np.abs(reference[name] - results[name]).max()) if reference[name].shape == results[name].shape else float("inf")
         identical &= diff == 0
-        print(f"{'OK  ' if diff == 0 else 'DIFF'} {name:14s} maxabs={diff:.3g}")
+        print(f"{'OK  ' if diff == 0 else 'DIFF'} {name:17s} maxabs={diff:.3g}")
     print("ALL IDENTICAL" if identical else "MISMATCH")
     sys.exit(0 if identical else 1)
 
