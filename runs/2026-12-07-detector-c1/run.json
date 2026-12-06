@@ -1,0 +1,17 @@
+{
+  "name": "2026-12-07-detector-c1",
+  "experiment": "detector",
+  "status": "finished",
+  "started_at": "2026-12-07T04:30:55+08:00",
+  "finished_at": "2026-12-07T06:17:23+08:00",
+  "duration_s": 6387.8,
+  "argv": [
+    "scripts/train_detector.py",
+    "--data",
+    "D:/datasets/LOD-det/c1/data.yaml",
+    "--name",
+    "detector-c1"
+  ],
+  "tags": {},
+  "error": null
+}
