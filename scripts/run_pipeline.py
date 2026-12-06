@@ -3,6 +3,7 @@
     uv run python scripts/run_pipeline.py
     uv run python scripts/run_pipeline.py --input ./input-images --output ./output-images-hbd
     uv run python scripts/run_pipeline.py --no-denoise --output ./output-images-hbd-raw
+    uv run python scripts/run_pipeline.py --protect --output ./output-images-hbd-protect
 """
 
 from __future__ import annotations
@@ -12,7 +13,8 @@ import argparse
 from rmvaes.batch import process_folder
 from rmvaes.config import CHUNK_SIZE
 from rmvaes.device import get_device
-from rmvaes.paths import SEGMENTER_WEIGHTS
+from rmvaes.paths import PROTECTOR_WEIGHTS, SEGMENTER_WEIGHTS
+from rmvaes.protector import load_protector
 from rmvaes.segmenter import load_segmenter
 
 
@@ -29,6 +31,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--weights", default=str(SEGMENTER_WEIGHTS), help="暗區分割 .pt，engine 放在旁邊")
     parser.add_argument("--chunk-size", type=int, default=CHUNK_SIZE, help="每輪載入張數，預設 32")
     parser.add_argument("--no-denoise", action="store_true", help="跳過雜訊估計與降噪（#59 的消融）")
+    parser.add_argument("--protect", action="store_true", help="用 YOLO-seg 把物體從暗區權重扣掉（#57 的消融）")
+    parser.add_argument("--protector", default=str(PROTECTOR_WEIGHTS), help="物體保護模型 .pt，engine 放在旁邊")
     return parser.parse_args()
 
 
@@ -39,7 +43,11 @@ def main() -> None:
     print(f"載入 {args.weights}...")
     model = load_segmenter(args.weights)
     model.to(device)
-    process_folder(args.input, args.output, model, device, args.pattern, args.chunk_size, denoise=not args.no_denoise)
+    protector = load_protector(args.protector) if args.protect else None
+    process_folder(
+        args.input, args.output, model, device, args.pattern, args.chunk_size,
+        denoise=not args.no_denoise, protector=protector,
+    )
 
 
 if __name__ == "__main__":

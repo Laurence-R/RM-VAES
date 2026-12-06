@@ -47,6 +47,15 @@ DENOISE_RADIUS = 2
 DENOISE_EPS = 1.0
 """Guided-filter regularization, in units of the stabilized noise variance; best on LOD train pairs (#52, was 2)."""
 
+PROTECT_CONF = 0.1
+"""Confidence above which a protector candidate's mask joins the object mask (#57).
+
+Low on purpose: protection wants recall, and protecting a false object only
+leaves that patch without CLAHE."""
+PROTECT_MAX_OBJECTS = 64
+"""Most confident candidates whose masks are built; the engine returns them sorted.
+On LOD val at most 30 candidates pass ``PROTECT_CONF`` in a frame."""
+
 HBD_CLAHE_BINS = 4096
 """Histogram bins of the high-bit-depth CLAHE, spread evenly along its axis."""
 HBD_CLAHE_AXIS = "bt709"

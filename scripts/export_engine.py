@@ -1,10 +1,15 @@
-"""Export the dark-region segmenter to an FP16 TensorRT engine for this GPU.
+"""Export the dark-region segmenter, or the object protector, to an FP16 TensorRT engine for this GPU.
 
 The engine is dynamic, FP16, and written beside the weights, by default
-``weights/yolo26n-sem-dark.pt``. It only runs on the GPU that built it. Run
-this once after installing TensorRT:
+``weights/yolo26n-sem-dark-hbd.pt``. It only runs on the GPU that built it.
+Run this once after installing TensorRT:
 
     uv run python scripts/export_engine.py [--weights other.pt]
+    uv run python scripts/export_engine.py --protector    # weights/yolo26n-seg.pt (#57)
+
+The protector is exported end to end (``nms=False``): YOLO26's one-to-one head
+returns 300 sorted candidates, so the pipeline needs no NMS and never waits
+for the host. Ultralytics downloads ``yolo26n-seg.pt`` by name when missing.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ import torch
 import ultralytics.engine.exporter as exporter
 from ultralytics import YOLO
 
-from rmvaes.paths import SEGMENTER_WEIGHTS
+from rmvaes.paths import PROTECTOR_WEIGHTS, SEGMENTER_WEIGHTS
 
 _CHECK_VERSION = exporter.check_version
 
@@ -61,8 +66,17 @@ def _export_onnx(*args: object, **kwargs: object):
 def main() -> None:
     """Build a dynamic FP16 engine for the rectangular letterboxes ``predict`` uses."""
     parser = argparse.ArgumentParser(description="把暗區分割模型匯出成這張 GPU 的 FP16 TensorRT engine（放在權重旁邊）")
-    parser.add_argument("--weights", default=SEGMENTER_WEIGHTS, type=Path, help="分割模型 .pt")
-    weights = parser.parse_args().weights
+    parser.add_argument("--weights", default=None, type=Path, help="模型 .pt，預設是暗區分割模型或保護模型")
+    parser.add_argument("--protector", action="store_true", help="匯出物體保護模型（end-to-end，不需 NMS）")
+    args = parser.parse_args()
+    if args.protector:
+        weights = args.weights or PROTECTOR_WEIGHTS
+        weights.parent.mkdir(parents=True, exist_ok=True)
+        model = YOLO(str(weights))  # a missing official checkpoint is downloaded to this path
+        exported = model.export(format="engine", half=True, dynamic=True, imgsz=640, batch=1, device=0, nms=False)
+        print(f"engine: {exported}")
+        return
+    weights = args.weights or SEGMENTER_WEIGHTS
     if not weights.is_file():
         raise FileNotFoundError(weights)
     exporter.check_version = _keep_logits
