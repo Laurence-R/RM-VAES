@@ -8,6 +8,8 @@
 
 本儲存庫實作 RM-VAES。它是給夜間自動駕駛用的影像前處理系統：輸入 16-bit HDR，輸出適合既有物件偵測器的 8-bit LDR。優化目標是機器感知，神經網路只負責標出低光區域，像素本身由可解釋的傳統算法修改。內容對應 IMP2026（2026/12/12）投稿全文，全文見 [`docs/IMP2026中文全文 (去識別版).pdf`](<docs/IMP2026中文全文%20(去識別版).pdf>)。
 
+> **研究中（2026-12）：** 程式已換成全程高位元（HBD）的新管線（#43），輸出 16-bit 影像給高位元偵測器，見下方「目前的管線」。論文的方法與數字是 IMP2026 投稿版本，見「IMP2026 投稿版本（L-R）」；它保留為對照方法 `l-r`。
+
 > 開發者與 AI agent：先讀 [`CLAUDE.md`](CLAUDE.md)（工作規則、程式結構），再看 [`docs/STATUS.md`](docs/STATUS.md)（下一步與已知問題）。
 
 關鍵詞：自動駕駛、即時、LDR、HDR、機器視覺感知
@@ -21,6 +23,41 @@
 和偵測器聯合訓練的神經色調映射能把目標轉到機器感知，但前處理綁死某一個偵測器。感測器或偵測架構一換，整條管線就要重訓。
 
 ## 系統架構
+
+### 目前的管線（全程高位元，#43）
+
+輸入是 LOD 的 16-bit `RAW_dark`（BT.709 編碼），輸出是同樣編碼的 16-bit 影像，交給用 ultralytics-hbd 訓練的高位元偵測器。中間沒有 8-bit 的環節，也沒有色調映射。神經網路仍只畫暗區權重，像素由降噪與 CLAHE 修改。
+
+```text
+RAW_dark → 還原線性 → 雜訊估計 → 降噪 ─┬─ 高位元 CLAHE ─────────────────┐
+                                       └─ 暗區分割 → 雙線性內插的權重 W ─┴─ 融合 → BT.709 編碼 → 16-bit
+```
+
+1. **還原線性。** `RAW_dark` 套過 LibRaw 的 BT.709 曲線，先用 `rmvaes.encoding.decode_tensor` 還原成線性值。
+2. **雜訊估計。** 每張、每個通道估 Poisson-Gaussian 模型 σ² = a·x + b（Foi et al. 2008 的作法，`rmvaes.noise_gpu` 在 GPU 上算，結果和 numpy 版 `rmvaes.noise` 相同到四捨五入）。影片可以重用前面幀的估計（`process_batch(..., noise=...)`）。
+3. **降噪。** GAT → guided filter → 精確無偏反 GAT（`rmvaes.denoise`）。估不出雜訊的影像（例如幾乎全飽和）不降噪、直接通過。
+4. **兩條支線。** 在兩條 CUDA stream 上同時做：
+   - **高位元 CLAHE**（`rmvaes.clahe.clahe_hbd`）：4096 格直方圖建在 BT.709 編碼的亮度上，RGB 依亮度比例縮放。
+   - **暗區分割**：降噪後的影像重新編碼成 BT.709，以 float 做 letterbox（不轉 8-bit），送進 HBD 分割模型（TensorRT FP16）。logits 裁掉補邊、以雙線性內插還原到原尺寸，暗區類別的 softmax 機率就是權重 $W\in[0,1]$。
+5. **融合。** 在線性域融合，再編碼回 BT.709：
+
+   $$O = I\times(1-W)+I_{CLAHE}\times W$$
+
+   $I$ 是降噪後的影像。舊版遮罩的高斯模糊拿掉了：雙線性內插的機率本身就有平滑的邊界，大於 0.5 的地方正好是 argmax 判成暗區的像素。
+
+| 參數 | 值 |
+| --- | --- |
+| 雜訊估計 | 9×9 平均、16 組、4 倍 MAD 截尾 |
+| 降噪 guided filter | r = 2、ε = 1 |
+| CLAHE clip limit / tile / 直方圖格數 | 2.0 / 16 × 16 / 4096 |
+| 分割模型 | `weights/yolo26n-sem-dark-hbd.pt`（#42），輸入邊長 640 |
+| 輸出 | float RGB `[0, 1]`，BT.709 編碼；`scripts/run_pipeline.py` 存成 16-bit PNG |
+
+參數還沒依偵測結果調過，延遲與待辦見 [`docs/STATUS.md`](docs/STATUS.md)。
+
+### IMP2026 投稿版本（L-R）
+
+以下是論文的方法，現在以 `rmvaes.methods.imp2026_lr`（`render("l-r", ...)`）保留，搭配舊的分割模型 `weights/yolo26n-sem-dark.pt`，輸出和投稿時的管線逐位元相同。
 
 RM-VAES 全程在 32-bit 浮點數域處理 HDR。暗部遮罩與全圖 CLAHE 分成兩條支線同時進行，匯合後再做 Reinhard 色調映射。神經網路不改像素。
 
@@ -135,7 +172,7 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 
 在 RTX 3080 上連續處理時，單張前處理約 12–14 ms，中位數 12.3 ms，低於 30 ms 的即時門檻。主要時間花在 CLAHE。階段之間有重疊，各階段相加會大於牆鐘時間。
 
-本機可用 CUDA Event 重測，圖寫到 `benchmark-charts/gpu_pipeline_latency.png`。重測數值會隨 GPU 與 TensorRT engine 改變，論文報告的中位數是 12.3 ms。
+新管線的延遲見 [`docs/STATUS.md`](docs/STATUS.md)。本機可用 CUDA Event 重測，圖寫到 `benchmark-charts/gpu_pipeline_latency.png`。重測數值會隨 GPU 與 TensorRT engine 改變，論文報告的中位數是 12.3 ms。
 
 ## 儲存庫結構
 
@@ -144,10 +181,15 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 ├── rmvaes/                  # 核心套件（uv sync 時以 editable 安裝）
 │   ├── config.py            #   論文固定超參數：CLAHE、σ、分割輸入邊長、批次
 │   ├── paths.py             #   repo 根目錄、weights/、路徑解析
-│   ├── io.py                #   HDR 載入、上傳 GPU、寫出 PNG、tensor ↔ BGR
-│   ├── tonemap.py           #   Linear 與 Reinhard（對齊 OpenCV）
-│   ├── enhance.py           #   CLAHE、遮罩高斯模糊、GASGB-Fusion
-│   ├── segmenter.py         #   YOLO26-SEM-DARK 的 TensorRT FP16 推論
+│   ├── io.py                #   HDR 載入、上傳 GPU、寫出 16-bit PNG、tensor ↔ BGR
+│   ├── encoding.py          #   LOD RAW_dark 的 BT.709 曲線（decode / encode）
+│   ├── noise.py             #   單張影像的雜訊估計（numpy 參考實作）
+│   ├── noise_gpu.py         #   同一個估計的批次 GPU 版，管線使用
+│   ├── denoise.py           #   GAT → guided filter → 無偏反 GAT
+│   ├── clahe.py             #   高位元 CLAHE
+│   ├── tonemap.py           #   Linear 與 Reinhard（對齊 OpenCV，IMP2026 版本用）
+│   ├── enhance.py           #   8-bit CLAHE、遮罩高斯模糊（IMP2026 版本用）、融合
+│   ├── segmenter.py         #   暗區分割的 TensorRT FP16 推論（float letterbox、軟權重）
 │   ├── pipeline.py          #   雙 stream 編排，process_batch() 是唯一入口
 │   ├── batch.py             #   整個資料夾分批處理
 │   ├── benchmark.py         #   CUDA Event 計時與延遲圖
@@ -165,7 +207,7 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 │   │   └── sci_pp.py        #     SCI++（TPAMI 2025），載入 third_party/SCI
 │   └── experiment/          #   實驗紀錄：每個 run 一個 runs/ 資料夾
 ├── scripts/                 # 命令列入口
-│   ├── run_pipeline.py      #   資料夾 → LDR
+│   ├── run_pipeline.py      #   資料夾 → 16-bit 輸出
 │   ├── export_engine.py     #   編出 FP16 TensorRT engine
 │   ├── benchmark.py         #   重測延遲並繪圖
 │   ├── regression.py        #   逐位元回歸檢查
@@ -185,8 +227,9 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 
 | 權重 | 用途 |
 | --- | --- |
-| `weights/yolo26n-sem-dark.pt` | 暗部分割，執行管線時必備 |
-| `weights/yolo26n-sem-dark.engine` | `scripts/export_engine.py` 產生，推論時實際載入 |
+| `weights/yolo26n-sem-dark-hbd.pt` | HBD 暗區分割（#42），執行管線時必備 |
+| `weights/yolo26n-sem-dark.pt` | IMP2026 的暗部分割，只有對照方法 `l-r` 用 |
+| `weights/*.engine` | `scripts/export_engine.py --weights <pt>` 產生在 `.pt` 旁邊，推論時實際載入 |
 | `weights/yolo26n-sem.pt` | 微調分割模型時的預訓練起點，執行時不載入 |
 | `weights/yolo26n.pt` | YOLO26n 偵測權重，執行時不載入。不進版控，ultralytics 會依名稱自動下載 |
 | `third_party/SCI/TPAMI/weights/weights_1_3500.pt` | SCI++ 官方權重，隨 submodule 取得 |
@@ -201,7 +244,7 @@ uv sync
 uv run python scripts/export_engine.py
 ```
 
-把 16-bit PNG 放進 `input-images/`。輸出在 `output-images-ours-rl/`。
+把 LOD 的 16-bit `RAW_dark` PNG 放進 `input-images/`。輸出是 16-bit PNG，在 `output-images-hbd/`。
 
 ```bash
 uv run python scripts/run_pipeline.py                     # 可加 --input / --output / --chunk-size
@@ -214,14 +257,17 @@ from rmvaes import get_device, load_hdr_image, load_segmenter, process_batch
 
 device = get_device()
 model = load_segmenter().to(device)
-hdr = load_hdr_image("frame.png").unsqueeze(0).to(device)
-ldr = process_batch(hdr, model).fused                      # (1, 3, H, W)，[0, 1]
+hdr = load_hdr_image("frame.png").unsqueeze(0).to(device)  # RAW_dark / 65535
+result = process_batch(hdr, model)
+out = result.fused                                         # (1, 3, H, W)，[0, 1]，BT.709 編碼
+nxt = process_batch(next_hdr, model, noise=result.noise)   # 影片：重用雜訊估計
 ```
 
 重測延遲：
 
 ```bash
 uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-charts --limit 100
+# 加 --reuse-noise：雜訊估計先做好、不計時，相當於影片後續幀
 ```
 
 ### 資料集與評估模組

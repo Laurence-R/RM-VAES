@@ -204,17 +204,21 @@ def fit_line(
     def relative_error(a: float, b: float) -> np.ndarray:
         return (v - (a * m + b)) / np.maximum(a * m + b, floor)
 
-    best = (np.inf, 0.0, 0.0)
-    for i in range(m.size):
-        for j in range(i + 1, m.size):
-            if m[j] == m[i]:
-                continue
-            a = (v[j] - v[i]) / (m[j] - m[i])
-            b = v[i] - a * m[i]
-            score = float(np.median(relative_error(a, b) ** 2))
-            if score < best[0]:
-                best = (score, a, b)
-    score, a, b = best
+    # Every line through two bins, in the order of a nested loop over (i, j > i);
+    # argmin keeps the first of equal scores, as a strict "<" in that loop would.
+    first, second = np.triu_indices(m.size, 1)
+    distinct = m[second] != m[first]
+    first, second = first[distinct], second[distinct]
+    slopes = (v[second] - v[first]) / (m[second] - m[first])
+    intercepts = v[first] - slopes * m[first]
+    predicted = slopes[:, None] * m[None, :] + intercepts[:, None]
+    scores = np.median(((v[None, :] - predicted) / np.maximum(predicted, floor)) ** 2, axis=1)
+    scores = np.where(np.isnan(scores), np.inf, scores)
+    if scores.size:
+        best = int(np.argmin(scores))
+        score, a, b = float(scores[best]), float(slopes[best]), float(intercepts[best])
+    else:
+        score, a, b = np.inf, 0.0, 0.0
     if not np.isfinite(score):
         a, b = _weighted_line(m, v, n)
         score = float(np.median(relative_error(a, b) ** 2))

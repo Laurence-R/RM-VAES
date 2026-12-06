@@ -1,31 +1,45 @@
-"""RM-VAES L-R preprocessing graph.
+"""RM-VAES high-bit-depth preprocessing graph (#43).
 
-On CUDA the dark-mask branch (Linear TM → YOLO26-SEM-DARK → Gaussian blur)
-and the CLAHE branch run on two streams. Fusion and Reinhard run on the
-caller's stream after both finish. :func:`process_batch` is the single entry
-point; the ``process_batch_*`` helpers are thin views of it.
+    RAW_dark (BT.709-encoded) → linearize → noise estimate → denoise
+        ├─ high-bit-depth CLAHE ─────────────────────────────┐
+        └─ dark segmentation → bilinear soft weight W ───────┴─ fusion → BT.709 encode
+
+The network only draws the dark-region weight; pixels are changed by the
+denoiser and the CLAHE. Fusion is ``O = I · (1 − W) + I_CLAHE · W`` on the
+denoised linear image ``I``, with ``W`` the dark-class probability of the
+segmenter, restored to full size by bilinear interpolation (no Gaussian blur,
+no Reinhard or Linear tone mapping). The output stays high bit depth: float
+RGB in ``[0, 1]``, BT.709-encoded like ``RAW_dark``, for the HBD detector.
+
+On CUDA the CLAHE and the segmentation run on two streams after the shared
+denoise; neither copies to the host, so both are queued from the calling
+thread. :func:`process_batch` is the single entry point; the
+``process_batch_*`` helpers are thin views of it.
 """
 
 from __future__ import annotations
 
-import threading
 from typing import NamedTuple
 
+import numpy as np
 import torch
 from ultralytics import YOLO
 
-from rmvaes.config import MASK_BLUR_SIGMA
-from rmvaes.enhance import apply_clahe_gpu, blur_dark_mask_gpu, fuse_hdr_gpu
-from rmvaes.segmenter import extract_dark_masks
-from rmvaes.tonemap import linear_tm_gpu, reinhard_tm_gpu
+from rmvaes.clahe import clahe_hbd
+from rmvaes.denoise import denoise, noise_params, reliable
+from rmvaes.encoding import decode_tensor, encode_tensor
+from rmvaes.enhance import fuse_hdr_gpu
+from rmvaes.noise import NoiseFit
+from rmvaes.noise_gpu import estimate_noise_batch
+from rmvaes.segmenter import extract_dark_weights
 
 STAGE_NAMES = (
-    "Linear TM",
-    "YOLO26-SEM-DARK",
+    "Linearize",
+    "Noise Estimation",
+    "Denoise",
+    "Dark Segmentation",
     "CLAHE",
-    "Gaussian Blur",
     "Fusion",
-    "Reinhard TM",
 )
 """Keys of :attr:`PipelineResult.stages`, in graph order."""
 
@@ -33,13 +47,30 @@ _BRANCH_STREAMS: dict[str, tuple[torch.cuda.Stream, torch.cuda.Stream]] = {}
 _MASK_POOLS: dict[str, torch.cuda.MemPool] = {}
 
 
+class NoiseParams(NamedTuple):
+    """Per-image, per-channel noise model of a batch, as :func:`rmvaes.denoise.denoise` takes it.
+
+    Attributes:
+        a: Shape ``(N, 3)``.
+        b: Shape ``(N, 3)``.
+        valid: Shape ``(N,)``, bool. ``False`` where the noise could not be
+            estimated; those images are passed through undenoised.
+    """
+
+    a: torch.Tensor
+    b: torch.Tensor
+    valid: torch.Tensor
+
+
 class PipelineResult(NamedTuple):
     """Output of one :func:`process_batch` call.
 
     Attributes:
-        fused: Reinhard-mapped LDR RGB tensor of shape (N, 3, H, W).
-        clahe: Display-only tone-mapped CLAHE branch, or ``None`` without previews.
-        mask: Dark mask of shape (N, 1, H, W), 1 = low light, or ``None`` without previews.
+        fused: High-bit-depth RGB of shape (N, 3, H, W), float32 in ``[0, 1]``, BT.709-encoded.
+        clahe: BT.709-encoded CLAHE branch, or ``None`` without previews.
+        mask: Dark-region weight of shape (N, 1, H, W), 1 = dark, or ``None`` without previews.
+        noise: The noise parameters used. Pass them back as ``noise=`` to reuse
+            them on later frames of the same video.
         stages: Stage name to milliseconds. Empty unless profiling on CUDA.
         wall_ms: End-to-end GPU wall-clock time, or ``None`` unless profiling on CUDA.
     """
@@ -47,12 +78,61 @@ class PipelineResult(NamedTuple):
     fused: torch.Tensor
     clahe: torch.Tensor | None
     mask: torch.Tensor | None
+    noise: NoiseParams
     stages: dict[str, float]
     wall_ms: float | None
 
 
+def estimate_noise_params(linear: torch.Tensor) -> NoiseParams:
+    """Estimate each image's noise on its device and turn it into denoiser parameters.
+
+    Args:
+        linear: Linear RGB batch, shape (N, 3, H, W).
+
+    Returns:
+        noise: Parameters on ``linear``'s device. Images whose noise cannot be
+            estimated, or where no channel's fit is reliable, get
+            ``valid = False`` and harmless placeholder values. Unreliable
+            channels of the other images borrow from the reliable ones
+            (:func:`rmvaes.denoise.noise_params`).
+    """
+    fits = estimate_noise_batch(linear)
+    valid = [image is not None and any(reliable(fit) for fit in image) for image in fits]
+    placeholder = _placeholder_fits(linear.shape[1])
+    a, b = noise_params([image if ok else placeholder for image, ok in zip(fits, valid)])
+    device = linear.device
+    return NoiseParams(a.to(device), b.to(device), torch.tensor(valid, device=device))
+
+
+def _placeholder_fits(channels: int) -> list[NoiseFit]:
+    """Stand-in fits for an image without a noise estimate; its output is discarded.
+
+    Args:
+        channels: Number of channels.
+
+    Returns:
+        fits: Gaussian noise of variance 1 in every channel.
+    """
+    one = np.ones(1)
+    return [NoiseFit(a=0.0, b=1.0, r2=0.0, error=0.0, means=one, variances=one, counts=one, kept=one > 0)] * channels
+
+
+def _denoise(linear: torch.Tensor, noise: NoiseParams) -> torch.Tensor:
+    """Denoise the images that have a noise estimate; pass the others through.
+
+    Args:
+        linear: Linear RGB batch.
+        noise: Parameters for this batch.
+
+    Returns:
+        denoised: Same shape as ``linear``.
+    """
+    smooth = denoise(linear, noise.a, noise.b)
+    return torch.where(noise.valid[:, None, None, None], smooth, linear)
+
+
 def _mask_pool(device: torch.device) -> torch.cuda.MemPool:
-    """Return the mask stream's private caching pool.
+    """Return the segmentation stream's private caching pool.
 
     The default pool recycles a block onto whichever stream allocates next and
     makes that stream wait for the previous one. CLAHE and the segmenter would
@@ -74,7 +154,7 @@ def _mask_pool(device: torch.device) -> torch.cuda.MemPool:
 
 
 def _branch_streams(device: torch.device) -> tuple[torch.cuda.Stream, torch.cuda.Stream]:
-    """Return the reused CLAHE stream and dark-mask stream for a CUDA device.
+    """Return the reused CLAHE stream and segmentation stream for a CUDA device.
 
     Args:
         device: CUDA device that owns both streams.
@@ -134,179 +214,160 @@ def _elapsed_ms(start: torch.cuda.Event | None, end: torch.cuda.Event | None) ->
     return float(start.elapsed_time(end))
 
 
-def _process_batch_sequential(hdr_batch: torch.Tensor, model: YOLO, previews: bool) -> PipelineResult:
+def _process_batch_sequential(
+    hdr_batch: torch.Tensor, model: YOLO, noise: NoiseParams | None, previews: bool
+) -> PipelineResult:
     """Run the preprocessing graph on one stream.
 
-    CUDA uses this only as the numerical reference. The live path overlaps
-    CLAHE with the dark-mask branch. Display previews are computed after fusion
-    and are not fed back into it.
+    This is the numerical reference for the two-stream path.
 
     Args:
-        hdr_batch: Original HDR RGB tensor of shape (N, 3, H, W).
-        model: YOLO dark-region segmenter on the same device.
-        previews: Also return a display-only CLAHE image and the dark mask.
+        hdr_batch: BT.709-encoded RGB tensor of shape (N, 3, H, W), e.g. ``RAW_dark / 65535``.
+        model: High-bit-depth dark-region segmenter on the same (CUDA) device.
+        noise: Noise parameters to reuse, or ``None`` to estimate them.
+        previews: Also return the CLAHE branch and the dark-region weight.
 
     Returns:
-        result: Fused image, optional previews, and no timing.
+        result: Fused image, optional previews, the noise parameters, and no timing.
     """
-    ldr_for_yolo = linear_tm_gpu(hdr_batch, gamma=1.0)
-    dark_mask = extract_dark_masks(ldr_for_yolo, model)
-    weight_map = blur_dark_mask_gpu(dark_mask, sigma=MASK_BLUR_SIGMA)
-    clahe_hdr = apply_clahe_gpu(hdr_batch)
-    fused_hdr = fuse_hdr_gpu(clahe_hdr, hdr_batch, weight_map)
-    fused_ldr = reinhard_tm_gpu(fused_hdr, gamma=1.0)
+    linear = decode_tensor(hdr_batch.float())
+    if noise is None:
+        noise = estimate_noise_params(linear)
+    denoised = _denoise(linear, noise)
+    weight = extract_dark_weights(encode_tensor(denoised), model)
+    clahe = clahe_hbd(denoised)
+    fused = encode_tensor(fuse_hdr_gpu(clahe, denoised, weight))
     if not previews:
-        return PipelineResult(fused_ldr, None, None, {}, None)
-    clahe_vis = reinhard_tm_gpu(clahe_hdr, gamma=1.0)
-    return PipelineResult(fused_ldr, clahe_vis, dark_mask, {}, None)
+        return PipelineResult(fused, None, None, noise, {}, None)
+    return PipelineResult(fused, encode_tensor(clahe), weight, noise, {}, None)
 
 
 def _process_batch_cuda(
     hdr_batch: torch.Tensor,
     model: YOLO,
+    noise: NoiseParams | None,
     profile: bool,
     previews: bool,
 ) -> PipelineResult:
-    """Overlap CLAHE with dark-mask extraction, then fuse on the caller stream.
-
-    The mask branch is Linear tone mapping, YOLO26-SEM-DARK, and the separable
-    blur. CLAHE reads the original HDR and does not use the mask. Kornia's CLAHE
-    holds the calling thread until its kernels finish, so the two branches run
-    on two threads; each thread keeps its own CUDA stream. Fusion starts only
-    after both streams finish.
+    """Denoise on the caller stream, overlap CLAHE with segmentation, then fuse.
 
     Args:
-        hdr_batch: Original HDR RGB tensor of shape (N, 3, H, W) on CUDA.
-        model: YOLO dark-region segmenter on the same device.
+        hdr_batch: BT.709-encoded RGB tensor of shape (N, 3, H, W) on CUDA.
+        model: High-bit-depth dark-region segmenter on the same device.
+        noise: Noise parameters to reuse, or ``None`` to estimate them. The
+            estimate copies 16 bins per channel to the host and waits for them.
         profile: Record per-stage and wall-clock CUDA events.
-        previews: Also return the display-only CLAHE image and the dark mask.
-            These are produced after the fused image and are not part of the timed graph.
+        previews: Also return the CLAHE branch and the dark-region weight.
 
     Returns:
-        result: Fused image, optional previews, and optional timing.
+        result: Fused image, optional previews, the noise parameters, and optional timing.
     """
     device = hdr_batch.device
     current = torch.cuda.current_stream(device)
     clahe_stream, mask_stream = _branch_streams(device)
     wall_start, wall_end = _open_span(profile, current)
+
+    linear_start, linear_end = _open_span(profile, current)
+    linear = decode_tensor(hdr_batch.float())
+    _close_span(linear_end, current)
+    noise_start, noise_end = _open_span(profile, current)
+    if noise is None:
+        noise = estimate_noise_params(linear)
+    _close_span(noise_end, current)
+    denoise_start, denoise_end = _open_span(profile, current)
+    denoised = _denoise(linear, noise)
+    _close_span(denoise_end, current)
+
     clahe_stream.wait_stream(current)
     mask_stream.wait_stream(current)
-
-    branch: dict[str, object] = {}
-
-    def _run_mask_branch() -> None:
-        try:
-            with torch.cuda.stream(mask_stream), torch.cuda.use_mem_pool(_mask_pool(device)):
-                linear_start, linear_end = _open_span(profile, mask_stream)
-                ldr_for_yolo = linear_tm_gpu(hdr_batch, gamma=1.0)
-                _close_span(linear_end, mask_stream)
-
-                yolo_start, yolo_end = _open_span(profile, mask_stream)
-                dark_mask = extract_dark_masks(ldr_for_yolo, model)
-                _close_span(yolo_end, mask_stream)
-
-                blur_start, blur_end = _open_span(profile, mask_stream)
-                weight_map = blur_dark_mask_gpu(dark_mask, sigma=MASK_BLUR_SIGMA)
-                _close_span(blur_end, mask_stream)
-            branch["linear"] = (linear_start, linear_end)
-            branch["yolo"] = (yolo_start, yolo_end)
-            branch["blur"] = (blur_start, blur_end)
-            branch["dark_mask"] = dark_mask
-            branch["weight_map"] = weight_map
-        except BaseException as exc:
-            branch["error"] = exc
-
-    worker = threading.Thread(target=_run_mask_branch)
-    worker.start()
-    try:
-        with torch.cuda.stream(clahe_stream):
-            clahe_start, clahe_end = _open_span(profile, clahe_stream)
-            clahe_hdr = apply_clahe_gpu(hdr_batch)
-            _close_span(clahe_end, clahe_stream)
-    finally:
-        worker.join()
-    error = branch.get("error")
-    if isinstance(error, BaseException):
-        raise error
-    linear_start, linear_end = branch["linear"]
-    yolo_start, yolo_end = branch["yolo"]
-    blur_start, blur_end = branch["blur"]
-    dark_mask = branch["dark_mask"]
-    weight_map = branch["weight_map"]
+    with torch.cuda.stream(mask_stream), torch.cuda.use_mem_pool(_mask_pool(device)):
+        seg_start, seg_end = _open_span(profile, mask_stream)
+        weight = extract_dark_weights(encode_tensor(denoised), model)
+        _close_span(seg_end, mask_stream)
+    with torch.cuda.stream(clahe_stream):
+        clahe_start, clahe_end = _open_span(profile, clahe_stream)
+        clahe = clahe_hbd(denoised)
+        _close_span(clahe_end, clahe_stream)
+    denoised.record_stream(mask_stream)
+    denoised.record_stream(clahe_stream)
 
     current.wait_stream(clahe_stream)
     current.wait_stream(mask_stream)
-    clahe_hdr.record_stream(current)
-    weight_map.record_stream(current)
+    clahe.record_stream(current)
+    weight.record_stream(current)
 
     fuse_start, fuse_end = _open_span(profile, current)
-    fused_hdr = fuse_hdr_gpu(clahe_hdr, hdr_batch, weight_map)
+    fused = encode_tensor(fuse_hdr_gpu(clahe, denoised, weight))
     _close_span(fuse_end, current)
-    reinhard_start, reinhard_end = _open_span(profile, current)
-    fused_ldr = reinhard_tm_gpu(fused_hdr, gamma=1.0)
-    _close_span(reinhard_end, current)
     _close_span(wall_end, current)
-    clahe_vis = reinhard_tm_gpu(clahe_hdr, gamma=1.0) if previews else None
-    mask = dark_mask if previews else None
+    clahe_preview = encode_tensor(clahe) if previews else None
+    mask = weight if previews else None
 
     if not profile:
-        return PipelineResult(fused_ldr, clahe_vis, mask, {}, None)
+        return PipelineResult(fused, clahe_preview, mask, noise, {}, None)
     wall_end.synchronize()
     stages = {
-        "Linear TM": _elapsed_ms(linear_start, linear_end),
-        "YOLO26-SEM-DARK": _elapsed_ms(yolo_start, yolo_end),
+        "Linearize": _elapsed_ms(linear_start, linear_end),
+        "Noise Estimation": _elapsed_ms(noise_start, noise_end),
+        "Denoise": _elapsed_ms(denoise_start, denoise_end),
+        "Dark Segmentation": _elapsed_ms(seg_start, seg_end),
         "CLAHE": _elapsed_ms(clahe_start, clahe_end),
-        "Gaussian Blur": _elapsed_ms(blur_start, blur_end),
         "Fusion": _elapsed_ms(fuse_start, fuse_end),
-        "Reinhard TM": _elapsed_ms(reinhard_start, reinhard_end),
     }
-    return PipelineResult(fused_ldr, clahe_vis, mask, stages, _elapsed_ms(wall_start, wall_end))
+    return PipelineResult(fused, clahe_preview, mask, noise, stages, _elapsed_ms(wall_start, wall_end))
 
 
 def process_batch(
     hdr_batch: torch.Tensor,
     model: YOLO,
     *,
+    noise: NoiseParams | None = None,
     profile: bool = False,
     previews: bool = False,
 ) -> PipelineResult:
-    """Run the full HDR preprocessing graph on one batch.
+    """Run the full high-bit-depth preprocessing graph on one batch.
 
     Args:
-        hdr_batch: Original HDR RGB tensor of shape (N, 3, H, W) on ``model``'s device.
-        model: YOLO dark-region segmenter on the same device.
+        hdr_batch: BT.709-encoded RGB tensor of shape (N, 3, H, W), float in ``[0, 1]``,
+            on ``model``'s device; for LOD, ``RAW_dark / 65535``.
+        model: High-bit-depth dark-region segmenter (default
+            :data:`rmvaes.paths.SEGMENTER_WEIGHTS`) on the same device.
+        noise: Noise parameters from an earlier call to reuse (for example on the
+            next frames of a video), or ``None`` to estimate them for this batch.
         profile: Record per-stage CUDA events. Ignored off CUDA.
-        previews: Also return the display-only CLAHE image and the dark mask.
+        previews: Also return the CLAHE branch and the dark-region weight.
 
     Returns:
         result: See :class:`PipelineResult`. The fused image is identical
-        whichever flags are set.
+        whichever of ``profile`` and ``previews`` is set.
     """
     if hdr_batch.device.type != "cuda":
-        return _process_batch_sequential(hdr_batch, model, previews)
-    return _process_batch_cuda(hdr_batch, model, profile=profile, previews=previews)
+        return _process_batch_sequential(hdr_batch, model, noise, previews)
+    return _process_batch_cuda(hdr_batch, model, noise, profile=profile, previews=previews)
 
 
 def process_batch_gpu(hdr_batch: torch.Tensor, model: YOLO) -> torch.Tensor:
-    """Return only the fused LDR batch. See :func:`process_batch`."""
+    """Return only the fused batch. See :func:`process_batch`."""
     return process_batch(hdr_batch, model).fused
 
 
 def process_batch_profiled(
     hdr_batch: torch.Tensor,
     model: YOLO,
+    noise: NoiseParams | None = None,
 ) -> tuple[torch.Tensor, dict[str, float], float]:
     """Run the CUDA graph and return per-stage times plus wall-clock time.
 
-    Stage times can overlap. Wall-clock time is the number to compare with the
-    30 ms budget.
+    Stage times of the two branches overlap. Wall-clock time is the number to
+    compare with the 30 ms budget.
 
     Args:
-        hdr_batch: Original HDR RGB tensor of shape (N, 3, H, W) on CUDA.
-        model: YOLO dark-region segmenter on the same device.
+        hdr_batch: BT.709-encoded RGB tensor of shape (N, 3, H, W) on CUDA.
+        model: High-bit-depth dark-region segmenter on the same device.
+        noise: Noise parameters to reuse, or ``None`` to estimate them.
 
     Returns:
-        fused_ldr: Reinhard-mapped LDR RGB tensor.
+        fused: High-bit-depth RGB tensor.
         stages: Stage name to milliseconds.
         wall_ms: End-to-end GPU wall-clock time in milliseconds.
 
@@ -315,7 +376,7 @@ def process_batch_profiled(
     """
     if hdr_batch.device.type != "cuda":
         raise RuntimeError("process_batch_profiled 需要 CUDA，才能用 CUDA Event 計時。")
-    result = process_batch(hdr_batch, model, profile=True)
+    result = process_batch(hdr_batch, model, noise=noise, profile=True)
     return result.fused, result.stages, float(result.wall_ms or 0.0)
 
 
@@ -323,16 +384,16 @@ def process_batch_show(
     hdr_batch: torch.Tensor,
     model: YOLO,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Run the same fusion as :func:`process_batch_gpu` and keep two display images.
+    """Run the same fusion as :func:`process_batch_gpu` and keep two preview images.
 
     Args:
-        hdr_batch: Original HDR RGB tensor of shape (N, 3, H, W) on ``model``'s device.
-        model: YOLO dark-region segmenter on the same device.
+        hdr_batch: BT.709-encoded RGB tensor of shape (N, 3, H, W) on ``model``'s device.
+        model: High-bit-depth dark-region segmenter on the same device.
 
     Returns:
-        fused_ldr: Reinhard-mapped LDR RGB tensor of shape (N, 3, H, W).
-        clahe_vis: Display-only tone-mapped CLAHE branch, same shape.
-        dark_mask: Mask of shape (N, 1, H, W). ``1`` is low light, ``0`` is bright.
+        fused: High-bit-depth RGB tensor of shape (N, 3, H, W).
+        clahe: BT.709-encoded CLAHE branch, same shape.
+        weight: Dark-region weight of shape (N, 1, H, W), 1 = dark.
     """
     result = process_batch(hdr_batch, model, previews=True)
     return result.fused, result.clahe, result.mask

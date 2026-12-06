@@ -1,7 +1,7 @@
-"""Run the RM-VAES L-R pipeline over a folder of 16-bit HDR PNGs.
+"""Run the RM-VAES high-bit-depth pipeline over a folder of 16-bit LOD ``RAW_dark`` PNGs.
 
     uv run python scripts/run_pipeline.py
-    uv run python scripts/run_pipeline.py --input ./input-images --output ./output-images-ours-rl
+    uv run python scripts/run_pipeline.py --input ./input-images --output ./output-images-hbd
 """
 
 from __future__ import annotations
@@ -21,9 +21,9 @@ def parse_args() -> argparse.Namespace:
     Returns:
         args: Parsed arguments.
     """
-    parser = argparse.ArgumentParser(description="RM-VAES L-R 前處理：HDR 資料夾 → 8-bit LDR PNG")
+    parser = argparse.ArgumentParser(description="RM-VAES 高位元前處理：16-bit RAW_dark 資料夾 → 16-bit PNG（BT.709 編碼）")
     parser.add_argument("--input", default="./input-images", help="HDR 輸入資料夾")
-    parser.add_argument("--output", default="./output-images-ours-rl", help="LDR 輸出資料夾")
+    parser.add_argument("--output", default="./output-images-hbd", help="16-bit 輸出資料夾")
     parser.add_argument("--pattern", default="*.png", help="輸入檔名 glob，預設 *.png")
     parser.add_argument("--weights", default=str(SEGMENTER_WEIGHTS), help="暗區分割 .pt，engine 放在旁邊")
     parser.add_argument("--chunk-size", type=int, default=CHUNK_SIZE, help="每輪載入張數，預設 32")
