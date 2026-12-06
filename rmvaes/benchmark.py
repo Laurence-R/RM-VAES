@@ -19,7 +19,7 @@ from ultralytics import YOLO
 
 from rmvaes.config import REALTIME_BUDGET_MS
 from rmvaes.io import load_all_hdr_images, upload_to_gpu
-from rmvaes.pipeline import STAGE_NAMES, NoiseParams, process_batch, process_batch_gpu, process_batch_profiled
+from rmvaes.pipeline import STAGE_NAMES, NoiseParams, process_batch, process_batch_gpu
 
 STAGE_ORDER = STAGE_NAMES
 
@@ -160,6 +160,7 @@ def _measure_one_image(
     hdr: torch.Tensor,
     model: YOLO,
     noise: NoiseParams | None = None,
+    denoise: bool = True,
 ) -> tuple[dict[str, float], float]:
     """Time the streamed pipeline for one GPU-resident HDR image.
 
@@ -167,13 +168,14 @@ def _measure_one_image(
         hdr: HDR RGB tensor of shape (3, H, W) already on CUDA.
         model: YOLO semantic model on the same device.
         noise: Noise parameters to reuse, or ``None`` to time the estimate too.
+        denoise: ``False`` times the pipeline without the estimate and the denoiser.
 
     Returns:
         stages: Stage name to GPU latency in milliseconds.
         wall_ms: End-to-end wall-clock latency in milliseconds.
     """
-    _output, stages, wall_ms = process_batch_profiled(hdr.unsqueeze(0), model, noise=noise)
-    return stages, wall_ms
+    result = process_batch(hdr.unsqueeze(0), model, noise=noise, profile=True, denoise=denoise)
+    return result.stages, float(result.wall_ms or 0.0)
 
 
 def warmup_pipeline(hdr: torch.Tensor, model: YOLO) -> None:
@@ -239,6 +241,7 @@ def collect_timings(
     model: YOLO,
     device: torch.device,
     reuse_noise: bool = False,
+    denoise: bool = True,
 ) -> tuple[list[ImageTiming], dict[str, float | None]]:
     """Warm up, then measure the streamed pipeline and average hardware use.
 
@@ -252,6 +255,8 @@ def collect_timings(
         device: CUDA device.
         reuse_noise: Estimate each image's noise before its timed pass and reuse
             it, as on later frames of a video; the noise stage then reads 0.
+        denoise: ``False`` times the pipeline without the estimate and the
+            denoiser (the #59 ablation); ``reuse_noise`` is then ignored.
 
     Returns:
         timings: Per-image stage and wall-clock latencies in milliseconds.
@@ -278,9 +283,9 @@ def collect_timings(
         list(zip(gpu_images, valid_paths)),
         desc="CUDA Event 計時",
     ):
-        noise = process_batch(hdr.unsqueeze(0), model).noise if reuse_noise else None
+        noise = process_batch(hdr.unsqueeze(0), model).noise if reuse_noise and denoise else None
         torch.cuda.reset_peak_memory_stats(device)
-        stages, wall_ms = _measure_one_image(hdr, model, noise)
+        stages, wall_ms = _measure_one_image(hdr, model, noise, denoise)
         peaks.append(int(torch.cuda.max_memory_allocated(device)))
         timings.append(ImageTiming(name=os.path.basename(path), stages=stages, wall_ms=wall_ms))
     active = sampler.stop() if sampler is not None else []

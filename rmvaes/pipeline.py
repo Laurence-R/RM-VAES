@@ -19,6 +19,7 @@ thread. :func:`process_batch` is the single entry point; the
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import NamedTuple
 
 import numpy as np
@@ -30,7 +31,7 @@ from rmvaes.denoise import denoise, noise_params, reliable
 from rmvaes.encoding import decode_tensor, encode_tensor
 from rmvaes.enhance import fuse_hdr_gpu
 from rmvaes.noise import NoiseFit
-from rmvaes.noise_gpu import estimate_noise_batch
+from rmvaes.noise_gpu import estimate_noise_fast
 from rmvaes.segmenter import extract_dark_weights
 
 STAGE_NAMES = (
@@ -69,8 +70,8 @@ class PipelineResult(NamedTuple):
         fused: High-bit-depth RGB of shape (N, 3, H, W), float32 in ``[0, 1]``, BT.709-encoded.
         clahe: BT.709-encoded CLAHE branch, or ``None`` without previews.
         mask: Dark-region weight of shape (N, 1, H, W), 1 = dark, or ``None`` without previews.
-        noise: The noise parameters used. Pass them back as ``noise=`` to reuse
-            them on later frames of the same video.
+        noise: The noise parameters used, or ``None`` without denoising. Pass
+            them back as ``noise=`` to reuse them on later frames of the same video.
         stages: Stage name to milliseconds. Empty unless profiling on CUDA.
         wall_ms: End-to-end GPU wall-clock time, or ``None`` unless profiling on CUDA.
     """
@@ -78,16 +79,21 @@ class PipelineResult(NamedTuple):
     fused: torch.Tensor
     clahe: torch.Tensor | None
     mask: torch.Tensor | None
-    noise: NoiseParams
+    noise: NoiseParams | None
     stages: dict[str, float]
     wall_ms: float | None
 
 
-def estimate_noise_params(linear: torch.Tensor) -> NoiseParams:
+def estimate_noise_params(
+    linear: torch.Tensor,
+    estimator: Callable[[torch.Tensor], list[list[NoiseFit] | None]] = estimate_noise_fast,
+) -> NoiseParams:
     """Estimate each image's noise on its device and turn it into denoiser parameters.
 
     Args:
         linear: Linear RGB batch, shape (N, 3, H, W).
+        estimator: The pipeline's fast estimate (#59), or for comparison
+            :func:`rmvaes.noise_gpu.estimate_noise_batch`, the full one.
 
     Returns:
         noise: Parameters on ``linear``'s device. Images whose noise cannot be
@@ -96,7 +102,7 @@ def estimate_noise_params(linear: torch.Tensor) -> NoiseParams:
             channels of the other images borrow from the reliable ones
             (:func:`rmvaes.denoise.noise_params`).
     """
-    fits = estimate_noise_batch(linear)
+    fits = estimator(linear)
     valid = [image is not None and any(reliable(fit) for fit in image) for image in fits]
     placeholder = _placeholder_fits(linear.shape[1])
     a, b = noise_params([image if ok else placeholder for image, ok in zip(fits, valid)])
@@ -214,8 +220,27 @@ def _elapsed_ms(start: torch.cuda.Event | None, end: torch.cuda.Event | None) ->
     return float(start.elapsed_time(end))
 
 
+def _denoise_stage(linear: torch.Tensor, noise: NoiseParams | None, denoise: bool) -> tuple[torch.Tensor, NoiseParams | None]:
+    """Estimate the noise when needed and denoise, or pass the batch through.
+
+    Args:
+        linear: Linear RGB batch.
+        noise: Parameters to reuse, or ``None`` to estimate them.
+        denoise: ``False`` skips both the estimate and the denoiser.
+
+    Returns:
+        denoised: The batch the branches read.
+        noise: The parameters used, ``None`` without denoising.
+    """
+    if not denoise:
+        return linear, None
+    if noise is None:
+        noise = estimate_noise_params(linear)
+    return _denoise(linear, noise), noise
+
+
 def _process_batch_sequential(
-    hdr_batch: torch.Tensor, model: YOLO, noise: NoiseParams | None, previews: bool
+    hdr_batch: torch.Tensor, model: YOLO, noise: NoiseParams | None, previews: bool, denoise: bool = True
 ) -> PipelineResult:
     """Run the preprocessing graph on one stream.
 
@@ -226,14 +251,13 @@ def _process_batch_sequential(
         model: High-bit-depth dark-region segmenter on the same (CUDA) device.
         noise: Noise parameters to reuse, or ``None`` to estimate them.
         previews: Also return the CLAHE branch and the dark-region weight.
+        denoise: ``False`` skips the noise estimate and the denoiser.
 
     Returns:
         result: Fused image, optional previews, the noise parameters, and no timing.
     """
     linear = decode_tensor(hdr_batch.float())
-    if noise is None:
-        noise = estimate_noise_params(linear)
-    denoised = _denoise(linear, noise)
+    denoised, noise = _denoise_stage(linear, noise, denoise)
     weight = extract_dark_weights(encode_tensor(denoised), model)
     clahe = clahe_hbd(denoised)
     fused = encode_tensor(fuse_hdr_gpu(clahe, denoised, weight))
@@ -248,6 +272,7 @@ def _process_batch_cuda(
     noise: NoiseParams | None,
     profile: bool,
     previews: bool,
+    denoise: bool = True,
 ) -> PipelineResult:
     """Denoise on the caller stream, overlap CLAHE with segmentation, then fuse.
 
@@ -258,6 +283,7 @@ def _process_batch_cuda(
             estimate copies 16 bins per channel to the host and waits for them.
         profile: Record per-stage and wall-clock CUDA events.
         previews: Also return the CLAHE branch and the dark-region weight.
+        denoise: ``False`` skips the noise estimate and the denoiser.
 
     Returns:
         result: Fused image, optional previews, the noise parameters, and optional timing.
@@ -271,11 +297,11 @@ def _process_batch_cuda(
     linear = decode_tensor(hdr_batch.float())
     _close_span(linear_end, current)
     noise_start, noise_end = _open_span(profile, current)
-    if noise is None:
+    if denoise and noise is None:
         noise = estimate_noise_params(linear)
     _close_span(noise_end, current)
     denoise_start, denoise_end = _open_span(profile, current)
-    denoised = _denoise(linear, noise)
+    denoised, noise = _denoise_stage(linear, noise, denoise)
     _close_span(denoise_end, current)
 
     clahe_stream.wait_stream(current)
@@ -324,6 +350,7 @@ def process_batch(
     noise: NoiseParams | None = None,
     profile: bool = False,
     previews: bool = False,
+    denoise: bool = True,
 ) -> PipelineResult:
     """Run the full high-bit-depth preprocessing graph on one batch.
 
@@ -336,19 +363,26 @@ def process_batch(
             next frames of a video), or ``None`` to estimate them for this batch.
         profile: Record per-stage CUDA events. Ignored off CUDA.
         previews: Also return the CLAHE branch and the dark-region weight.
+        denoise: ``False`` skips the noise estimate and the denoiser, so CLAHE
+            and the segmenter read the linear input (the #59 ablation).
 
     Returns:
         result: See :class:`PipelineResult`. The fused image is identical
         whichever of ``profile`` and ``previews`` is set.
+
+    Raises:
+        ValueError: ``noise`` is given with ``denoise=False``.
     """
+    if not denoise and noise is not None:
+        raise ValueError("不降噪時不能傳入 noise")
     if hdr_batch.device.type != "cuda":
-        return _process_batch_sequential(hdr_batch, model, noise, previews)
-    return _process_batch_cuda(hdr_batch, model, noise, profile=profile, previews=previews)
+        return _process_batch_sequential(hdr_batch, model, noise, previews, denoise)
+    return _process_batch_cuda(hdr_batch, model, noise, profile=profile, previews=previews, denoise=denoise)
 
 
-def process_batch_gpu(hdr_batch: torch.Tensor, model: YOLO) -> torch.Tensor:
+def process_batch_gpu(hdr_batch: torch.Tensor, model: YOLO, denoise: bool = True) -> torch.Tensor:
     """Return only the fused batch. See :func:`process_batch`."""
-    return process_batch(hdr_batch, model).fused
+    return process_batch(hdr_batch, model, denoise=denoise).fused
 
 
 def process_batch_profiled(

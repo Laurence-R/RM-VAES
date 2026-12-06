@@ -30,7 +30,10 @@ NOISE_BINS = 16
 NOISE_CLIP_SIGMA = 4.0
 """Residuals beyond this many robust standard deviations are treated as edges, not noise."""
 NOISE_MIN_COUNT = 2000
-"""Fewest residuals a bin needs to enter the fit."""
+"""Fewest residuals a bin needs to enter the fit (full-resolution pixels; see ``NOISE_STRIDE``)."""
+NOISE_STRIDE = 2
+"""The pipeline's fast estimate (:func:`rmvaes.noise_gpu.estimate_noise_fast`) reads every
+``NOISE_STRIDE``-th residual in each direction and takes the MAD of each bin (#59)."""
 NOISE_MAX_ERROR = 0.2
 """Largest fit error (median relative error of the kept bins) of a usable channel fit.
 

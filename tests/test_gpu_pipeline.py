@@ -59,6 +59,22 @@ def test_reused_noise_gives_the_same_output(setup):
     assert torch.equal(estimated.fused, reused.fused)
 
 
+def test_without_denoising_the_two_paths_agree_and_skip_the_estimate(setup):
+    from rmvaes.pipeline import _process_batch_sequential, process_batch
+
+    model, hdrs = setup
+    batch = hdrs[0].unsqueeze(0)
+    with torch.inference_mode():
+        reference = _process_batch_sequential(batch, model, None, previews=False, denoise=False)
+        streamed = process_batch(batch, model, denoise=False)
+        denoised = process_batch(batch, model)
+        with pytest.raises(ValueError):
+            process_batch(batch, model, noise=denoised.noise, denoise=False)
+    assert streamed.noise is None
+    assert torch.equal(streamed.fused, reference.fused)
+    assert not torch.equal(streamed.fused, denoised.fused)
+
+
 def test_dark_weight_is_a_probability(setup):
     from rmvaes.pipeline import process_batch
 
