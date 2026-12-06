@@ -35,6 +35,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="先估好每張的雜訊再計時（像影片的後續幀），雜訊估計不計入",
     )
+    parser.add_argument("--no-denoise", action="store_true", help="不估雜訊也不降噪（#59 的消融）")
     return parser.parse_args()
 
 
@@ -60,7 +61,9 @@ def main() -> None:
     model = load_segmenter(args.weights)
     model.to(device)
 
-    timings, resources = collect_timings(selected, model, device, reuse_noise=args.reuse_noise)
+    timings, resources = collect_timings(
+        selected, model, device, reuse_noise=args.reuse_noise, denoise=not args.no_denoise
+    )
     if not timings:
         print("沒有成功計時的影像，結束。")
         return
