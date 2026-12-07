@@ -56,6 +56,9 @@ PROTECT_MAX_OBJECTS = 64
 """Most confident candidates whose masks are built; the engine returns them sorted.
 On LOD val at most 30 candidates pass ``PROTECT_CONF`` in a frame."""
 
+OTSU_BINS = 1024
+"""Histogram bins of the Otsu threshold on encoded luminance, the segmenter's ablation (#58)."""
+
 HBD_CLAHE_BINS = 4096
 """Histogram bins of the high-bit-depth CLAHE, spread evenly along its axis."""
 HBD_CLAHE_AXIS = "bt709"
