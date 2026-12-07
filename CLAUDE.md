@@ -26,10 +26,11 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 
 | 位置 | 內容 |
 | --- | --- |
-| `rmvaes/pipeline.py` | `process_batch(hdr, model, noise=None, denoise=True)` 是唯一入口；輸入 `(N, 3, H, W)` 的 BT.709 編碼 RGB `[0, 1]`（`RAW_dark / 65535`），`.fused` 是同樣編碼的高位元輸出，`.noise` 可傳回 `noise=` 重用；`denoise=False` 跳過雜訊估計與降噪（#59 的消融）；`protector=load_protector()` 加上物體保護（#57），`.objects` 是物體遮罩 M |
+| `rmvaes/pipeline.py` | `process_batch(hdr, model, noise=None, denoise=True)` 是唯一入口；輸入 `(N, 3, H, W)` 的 BT.709 編碼 RGB `[0, 1]`（`RAW_dark / 65535`），`.fused` 是同樣編碼的高位元輸出，`.noise` 可傳回 `noise=` 重用；`denoise=False` 跳過雜訊估計與降噪（#59 的消融）；`protector=load_protector()` 加上物體保護（#57），`.objects` 是物體遮罩 M；`weight_source="otsu"` 讓 W 改用 Otsu 門檻（#58），這時 `model` 可以是 `None` |
 | `rmvaes/config.py`、`paths.py` | 超參數只放 `config.py`；路徑只透過 `paths.py`（`REPO_ROOT`、`resolve_repo_path`） |
 | `rmvaes/segmenter.py`、`enhance.py`、`io.py` | 分割推論（新管線用 `extract_dark_weights`：float letterbox、軟權重；`extract_dark_masks` 是舊的 8-bit 路徑）、融合、讀寫（`save_hbd_images` 存 16-bit PNG） |
 | `rmvaes/protector.py` | 物體保護（#57）：COCO 預訓練 YOLO26n-seg 的 end2end engine，`detect_objects` 把信心 > `PROTECT_CONF` 的實例遮罩合成軟遮罩 M（`object_logits`），融合用 `W' = W × (1 − M)` |
+| `rmvaes/threshold.py` | Otsu 暗區權重（#58）：降噪後編碼亮度的逐張 Otsu 門檻，在分割模型的尺寸上判斷再雙線性放大，形狀同 `extract_dark_weights` |
 | `rmvaes/tonemap.py` | Linear 與 Reinhard，只有 IMP2026 版本與對照方法用 |
 | `rmvaes/encoding.py` | LOD `RAW_dark` 的 LibRaw 色調曲線（`decode()` 還原成線性值） |
 | `rmvaes/noise.py` | 單張影像的 Poisson-Gaussian 雜訊估計（純函式，逐通道 `(a, b)`；numpy 參考實作；`statistic="mad"`、`stride` 是管線便宜估計的參考） |
@@ -44,7 +45,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/methods.py` | 共用 RM-VAES 算子的對照方法：`linear`、`reinhard`、`clahe`、`l-r`（`imp2026_lr`，IMP2026 的管線，要用 `paths.LEGACY_SEGMENTER_WEIGHTS`） |
 | `rmvaes/baselines/` | 外部對照方法，目前有 `sci_pp.py`（SCI++）；ZeroDCE++ 待加入 |
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
-| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py`、`show_stages.py`、`make_detection_data.py`、`train_detector.py` |
+| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py`、`show_stages.py`、`check_otsu_lod.py`、`make_detection_data.py`、`train_detector.py` |
 
 管線實作上要知道的事：
 

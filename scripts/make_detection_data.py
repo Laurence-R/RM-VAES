@@ -4,7 +4,7 @@
 
 Every ``RAW_dark`` frame of the chosen splits goes through
 :func:`rmvaes.pipeline.process_batch` with the options of one ablation
-combination (``--no-denoise``, ``--protect``), and is written as a 16-bit PNG
+combination (``--otsu``, ``--no-denoise``, ``--protect``), and is written as a 16-bit PNG
 with the same BT.709 encoding as the input. The VOC boxes become YOLO labels
 with the class ids of :data:`rmvaes.eval.detection.LOD_CLASSES`.
 
@@ -50,6 +50,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--splits", nargs="+", default=["train", "val"], choices=("train", "val", "test"),
                         help="要產生的 split，預設 train val；test 留到最後")
     parser.add_argument("--weights", default=SEGMENTER_WEIGHTS, type=Path, help="HBD 暗區分割模型")
+    parser.add_argument("--otsu", action="store_true", help="暗區權重改用亮度的 Otsu 門檻（#58 的消融）")
     parser.add_argument("--no-denoise", action="store_true", help="不估雜訊也不降噪（#59 的消融）")
     parser.add_argument("--protect", action="store_true", help="加上 YOLO-seg 物體保護（#57 的消融）")
     parser.add_argument("--protector", default=PROTECTOR_WEIGHTS, type=Path, help="物體保護模型 .pt，engine 放在旁邊")
@@ -91,19 +92,23 @@ def main() -> None:
     split_list = SPLITS_DIR / "lod.json"
     splits = manifest.load(split_list)["splits"]
     image_folder = IMAGE_SETS["lod-raw-dark"][0]
-    options = {"denoise": not args.no_denoise, "protect": args.protect}
+    options = {"weight_source": "otsu" if args.otsu else "segmenter", "denoise": not args.no_denoise,
+               "protect": args.protect}
     cfg = {
-        "splits": args.splits, "out": str(args.out), "weights": str(args.weights), "pipeline": options,
+        "splits": args.splits, "out": str(args.out), "weights": None if args.otsu else str(args.weights),
+        "pipeline": options,
         "protector": str(args.protector) if args.protect else None, "classes": list(LOD_CLASSES),
         "encoding": "BT.709 like RAW_dark, 16-bit PNG", "batch": BATCH,
     }
-    files = {"split": split_list, "segmenter": args.weights}
+    files = {"split": split_list}
+    if not args.otsu:
+        files["segmenter"] = args.weights
     if args.protect:
         files["protector_engine"] = args.protector.with_suffix(".engine")
     name = args.name or f"detection-data-{args.out.name}"
     device = torch.device("cuda")
     with start_run(name=name, experiment="detection-data", config=cfg, runs_dir=args.runs_dir, files=files) as run:
-        model = load_segmenter(args.weights).to(device)
+        model = None if args.otsu else load_segmenter(args.weights).to(device)
         protector = load_protector(args.protector) if args.protect else None
         undenoised: list[str] = []
         with torch.inference_mode():
@@ -122,7 +127,7 @@ def main() -> None:
                             raise FileNotFoundError(f"讀不到影像：{path}")
                         frames.append(hdr)
                     result = process_batch(torch.stack(frames).to(device), model, denoise=options["denoise"],
-                                           protector=protector)
+                                           protector=protector, weight_source=options["weight_source"])
                     if result.noise is not None:
                         undenoised += [e["id"] for e, ok in zip(chunk, result.noise.valid.tolist()) if not ok]
                     for entry, image in zip(chunk, result.fused):

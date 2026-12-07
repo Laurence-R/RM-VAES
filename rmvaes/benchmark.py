@@ -163,6 +163,7 @@ def _measure_one_image(
     noise: NoiseParams | None = None,
     denoise: bool = True,
     protector: Protector | None = None,
+    weight_source: str = "segmenter",
 ) -> tuple[dict[str, float], float]:
     """Time the streamed pipeline for one GPU-resident HDR image.
 
@@ -172,16 +173,20 @@ def _measure_one_image(
         noise: Noise parameters to reuse, or ``None`` to time the estimate too.
         denoise: ``False`` times the pipeline without the estimate and the denoiser.
         protector: Object protector to time as well, or ``None``.
+        weight_source: ``"segmenter"`` or ``"otsu"`` (the #58 ablation).
 
     Returns:
         stages: Stage name to GPU latency in milliseconds.
         wall_ms: End-to-end wall-clock latency in milliseconds.
     """
-    result = process_batch(hdr.unsqueeze(0), model, noise=noise, profile=True, denoise=denoise, protector=protector)
+    result = process_batch(hdr.unsqueeze(0), model, noise=noise, profile=True, denoise=denoise, protector=protector,
+                           weight_source=weight_source)
     return result.stages, float(result.wall_ms or 0.0)
 
 
-def warmup_pipeline(hdr: torch.Tensor, model: YOLO, protector: Protector | None = None) -> None:
+def warmup_pipeline(
+    hdr: torch.Tensor, model: YOLO | None, protector: Protector | None = None, weight_source: str = "segmenter"
+) -> None:
     """Run several untimed passes so GPU clocks, cuDNN autotune, and YOLO settle.
 
     One pass only compiles kernels. The first frames after that are still slower
@@ -192,11 +197,12 @@ def warmup_pipeline(hdr: torch.Tensor, model: YOLO, protector: Protector | None 
         hdr: Sample HDR tensor on CUDA, shape (3, H, W).
         model: YOLO model on CUDA.
         protector: Object protector to warm up as well, or ``None``.
+        weight_source: ``"segmenter"`` or ``"otsu"``.
     """
     print(f"Warmup {WARMUP_ITERS} 次 (不計入圖表)...")
     batch = hdr.unsqueeze(0)
     for _ in tqdm(range(WARMUP_ITERS), desc="Warmup"):
-        process_batch_gpu(batch, model, protector=protector)
+        process_batch_gpu(batch, model, protector=protector, weight_source=weight_source)
     torch.cuda.synchronize()
 
 
@@ -247,6 +253,7 @@ def collect_timings(
     reuse_noise: bool = False,
     denoise: bool = True,
     protector: Protector | None = None,
+    weight_source: str = "segmenter",
 ) -> tuple[list[ImageTiming], dict[str, float | None]]:
     """Warm up, then measure the streamed pipeline and average hardware use.
 
@@ -263,6 +270,7 @@ def collect_timings(
         denoise: ``False`` times the pipeline without the estimate and the
             denoiser (the #59 ablation); ``reuse_noise`` is then ignored.
         protector: Object protector (#57), or ``None``.
+        weight_source: ``"segmenter"`` or ``"otsu"`` (the #58 ablation).
 
     Returns:
         timings: Per-image stage and wall-clock latencies in milliseconds.
@@ -274,7 +282,7 @@ def collect_timings(
         return [], {}
     gpu_images = upload_to_gpu(cpu_images, device)
     del cpu_images
-    warmup_pipeline(gpu_images[0], model, protector)
+    warmup_pipeline(gpu_images[0], model, protector, weight_source)
 
     sampler: GpuResourceSampler | None
     try:
@@ -289,9 +297,9 @@ def collect_timings(
         list(zip(gpu_images, valid_paths)),
         desc="CUDA Event 計時",
     ):
-        noise = process_batch(hdr.unsqueeze(0), model).noise if reuse_noise and denoise else None
+        noise = process_batch(hdr.unsqueeze(0), model, weight_source=weight_source).noise if reuse_noise and denoise else None
         torch.cuda.reset_peak_memory_stats(device)
-        stages, wall_ms = _measure_one_image(hdr, model, noise, denoise, protector)
+        stages, wall_ms = _measure_one_image(hdr, model, noise, denoise, protector, weight_source)
         peaks.append(int(torch.cuda.max_memory_allocated(device)))
         timings.append(ImageTiming(name=os.path.basename(path), stages=stages, wall_ms=wall_ms))
     active = sampler.stop() if sampler is not None else []

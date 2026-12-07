@@ -37,6 +37,7 @@ def parse_args() -> argparse.Namespace:
         help="先估好每張的雜訊再計時（像影片的後續幀），雜訊估計不計入",
     )
     parser.add_argument("--no-denoise", action="store_true", help="不估雜訊也不降噪（#59 的消融）")
+    parser.add_argument("--otsu", action="store_true", help="暗區權重改用亮度的 Otsu 門檻，不載入分割模型（#58 的消融）")
     parser.add_argument("--protect", action="store_true", help="加上 YOLO-seg 物體保護（#57 的消融）")
     parser.add_argument("--protector", default=str(PROTECTOR_WEIGHTS), help="物體保護模型 .pt")
     return parser.parse_args()
@@ -61,12 +62,11 @@ def main() -> None:
         f"找到 {len(image_paths)} 張影像，一次載入並計時前 {len(selected)} 張；"
         "CUDA Event 只計演算法。"
     )
-    model = load_segmenter(args.weights)
-    model.to(device)
-
+    model = None if args.otsu else load_segmenter(args.weights).to(device)
     protector = load_protector(args.protector) if args.protect else None
     timings, resources = collect_timings(
-        selected, model, device, reuse_noise=args.reuse_noise, denoise=not args.no_denoise, protector=protector
+        selected, model, device, reuse_noise=args.reuse_noise, denoise=not args.no_denoise, protector=protector,
+        weight_source="otsu" if args.otsu else "segmenter",
     )
     if not timings:
         print("沒有成功計時的影像，結束。")
