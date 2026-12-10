@@ -56,7 +56,18 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 - **IMP2026 版本對輸入曝光敏感。** 8-bit CLAHE（256 格直方圖）與遮罩分支（先 min-max）的結果取決於輸入在 `[0, 1]` 裡怎麼分布；輸入太暗時 CLAHE 輸出會變成常數。LOD 的 16-bit RAW 除以 65535 分布得夠開。
 - **LOD 的 `RAW_dark` 不是線性的。** 官方轉檔乘了每張不同的曝光比，再套 LibRaw 預設的 BT.709 曲線。雜訊模型、降噪、CLAHE 與逆向 ISP 都要先用 `rmvaes.encoding.decode()` 還原成線性值；IMP2026 版本（`l-r`）直接把編碼值當線性用。
 - **LOD 是在感測器解析度（6720×4480）轉檔後，才用 `cv2.resize` 的雙線性縮成 1200×800。** 雜訊與截在 0 都發生在縮小前；模擬 LOD 雜訊時要照這個順序（`rmvaes.unprocess.sensor_noise`）。
-- **偵測器在獨立的 git worktree 裡訓練**（例如 `git worktree add ../RM-VAES-train <分支>`，用主目錄的 `.venv/Scripts/python.exe`，`PYTHONPATH=D:/AIProject/ultralytics;<worktree>`）。訓練約兩小時，Windows 的 DataLoader worker 會重新 import 訓練腳本，在同一個目錄切分支會讓它失敗。log 要寫在 worktree 外，否則 run 會被標成 dirty。
+- **長時間的訓練（偵測器每個約 2 小時）照這個做法**（#71）：
+  - 在獨立的 git worktree 裡跑（`git worktree add ../RM-VAES-train <分支>`），用主目錄的 `.venv/Scripts/python.exe`，`PYTHONPATH=D:/AIProject/ultralytics;<worktree>`。Windows 的 DataLoader worker 會重新 import 訓練腳本，在同一個目錄切分支會讓訓練失敗。
+  - `--runs-dir` 指向**主目錄的 `runs/`**，run 與權重只放這一個地方。`git worktree remove` 會刪掉 worktree 裡被 git 忽略的檔案（2026-12-07 的 C1 權重就是這樣遺失），移除前先 `git status --ignored` 確認裡面沒有要留的東西。
+  - log 寫到主目錄的 `runs/<run 名稱>.log`（`runs/` 底下的檔案被忽略），不要寫在 worktree 裡，否則 run 會被標成 dirty。
+  - 用 Windows 工作排程器執行，不要掛在 Claude Code 的背景工作底下（工作階段結束時會被終止）。排程會開一個 Windows Terminal 視窗，不要關；筆電要接電源、不要睡眠。
+    ```powershell
+    $a = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -Command "& ''C:\Program Files\Git\bin\bash.exe'' -l <腳本>.sh"'
+    $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 2)
+    Register-ScheduledTask -TaskName <名稱> -Action $a -Settings $s -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddYears(1))
+    Start-ScheduledTask -TaskName <名稱>     # 中止：Stop-ScheduledTask；用完：Unregister-ScheduledTask
+    ```
+  - 訓練中不要用 Excel 開 run 資料夾的檔案：Excel 會鎖檔，ultralytics 下一個 epoch 寫 `results.csv` 時失敗而中止。要看就用 VS Code、記事本，或先複製一份。
 - **HBD 分割模型用 ultralytics-hbd 訓練。** 專案裝的 PyPI `ultralytics` 會把 16-bit 影像讀成 8-bit；`train_segmenter.py` 與 `check_segmenter_lod.py` 要用 `PYTHONPATH=D:/AIProject/ultralytics`（fork 的位置）放到前面。Windows 上 DataLoader 每個 worker 約占 2 GB 認可記憶體，訓練預設 1 個 worker，否則會超過認可上限（錯誤 1455，表面上是 cuDNN 錯誤）。
 - `linear_tm_gpu`、`reinhard_tm_gpu` 對齊 OpenCV，差別只在 Reinhard 的亮度權重用正確的 RGB 順序；`tests/test_tonemap.py` 鎖住等價性。
 
@@ -84,6 +95,7 @@ with start_run(name="lr-seed0", experiment="main-table", config=cfg,
 
 - 資料夾已存在、同一個 split 寫第二次指標，都會丟例外。要重跑就換名字（例如加 seed）。
 - `dirty` 為真的 run 不能當正式成績：先 commit 再跑。
+- `dirty` 不計 `runs/` 底下未追蹤的檔案（其他還沒 commit 的 run，例如訓練前產生資料的 run），但 `untracked` 照樣列出；其他未追蹤的檔案、追蹤檔的修改都算 dirty（#71）。
 - run 資料夾裡新增的檔案預設不進版控；真的要追蹤某個小檔，到 `.gitignore` 加例外（`tests/test_experiment.py` 會檢查規則）。
 
 ## 常用指令（Windows，PowerShell 或 Git Bash）

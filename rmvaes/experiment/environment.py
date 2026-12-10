@@ -73,12 +73,33 @@ def _git(repo_root: Path, *args: str) -> str:
     return result.stdout.rstrip("\n")
 
 
+RUN_OUTPUTS = "runs/"
+"""Repository folder of the run records. Untracked files under it are other runs'
+outputs, not code, so they do not make a run dirty (#71)."""
+
+
+def _is_run_output(path: str) -> bool:
+    """Whether a ``git status --porcelain`` path is inside :data:`RUN_OUTPUTS`.
+
+    Args:
+        path: Path as porcelain prints it, relative to the repository, possibly quoted.
+
+    Returns:
+        inside: ``True`` for files under ``runs/``.
+    """
+    return path.strip('"').startswith(RUN_OUTPUTS)
+
+
 def git_state(repo_root: Path) -> dict[str, Any]:
     """Describe the checked-out code.
 
     A run is only reproducible from ``commit`` when ``dirty`` is false. When it
     is true, ``git.diff`` holds the tracked changes. Untracked files are listed
     by name only, because their content is not in the diff.
+
+    Untracked files under ``runs/`` are listed but do not count as dirty: they
+    are the records of other runs not committed yet, such as the data run that
+    precedes a training run. Changes to tracked files there still count.
 
     Args:
         repo_root: Repository directory.
@@ -90,11 +111,13 @@ def git_state(repo_root: Path) -> dict[str, Any]:
         RuntimeError: git is missing or ``repo_root`` is not a repository.
     """
     status = _git(repo_root, "status", "--porcelain", "--untracked-files=all")
-    untracked = [line[3:] for line in status.splitlines() if line.startswith("??")]
+    lines = status.splitlines()
+    untracked = [line[3:] for line in lines if line.startswith("??")]
+    changes = [line for line in lines if not (line.startswith("??") and _is_run_output(line[3:]))]
     return {
         "commit": _git(repo_root, "rev-parse", "HEAD"),
         "branch": _git(repo_root, "rev-parse", "--abbrev-ref", "HEAD"),
-        "dirty": bool(status),
+        "dirty": bool(changes),
         "untracked": untracked,
     }
 

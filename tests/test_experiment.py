@@ -85,6 +85,30 @@ def test_dirty_tree_is_recorded(repo, runs_dir):
     assert "-one" in diff and "+two" in diff
 
 
+def test_other_runs_under_runs_do_not_make_the_tree_dirty(repo):
+    earlier = repo / "runs" / "2026-12-10-detection-data-c2"
+    earlier.mkdir(parents=True)
+    (earlier / "run.json").write_text("{}\n", encoding="utf-8")
+    state = git_state(repo)
+    assert state["dirty"] is False
+    assert state["untracked"] == ["runs/2026-12-10-detection-data-c2/run.json"]
+
+
+def test_untracked_code_and_changed_records_still_make_the_tree_dirty(repo):
+    (repo / "runs").mkdir()
+    (repo / "runs" / "kept.json").write_text("{}\n", encoding="utf-8")
+    _git(repo, "add", "runs/kept.json")
+    _git(repo, "commit", "-q", "-m", "record")
+    (repo / "scratch.py").write_text("print(1)\n", encoding="utf-8")
+    assert git_state(repo)["dirty"] is True
+    (repo / "scratch.py").unlink()
+    (repo / "runs" / "kept.json").write_text('{"changed": 1}\n', encoding="utf-8")
+    assert git_state(repo)["dirty"] is True
+    (repo / "runs" / "kept.json").write_text("{}\n", encoding="utf-8")
+    (repo / "runsheet.py").write_text("print(1)\n", encoding="utf-8")
+    assert git_state(repo)["dirty"] is True
+
+
 def test_existing_run_is_not_overwritten(repo, runs_dir):
     with _start(repo, runs_dir) as first:
         pass
