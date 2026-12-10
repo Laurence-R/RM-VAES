@@ -1,0 +1,152 @@
+"""Train the HBD YOLO detector on a pipeline-processed LOD dataset with ultralytics-hbd (#44).
+
+    PYTHONPATH=D:/AIProject/ultralytics uv run python scripts/train_detector.py \\
+        --data D:/datasets/LOD-det/c1/data.yaml --name detector-c1
+
+The dataset comes from ``scripts/make_detection_data.py`` (16-bit PNG, BT.709
+encoded). The project's own ``ultralytics`` (PyPI) reads 16-bit images as 8
+bits, so training runs on the ultralytics-hbd fork, put ahead of the installed
+package with ``PYTHONPATH``; the script refuses to start otherwise, and records
+the fork's commit.
+
+The recipe is IMP2026's (YOLO26n from scratch, 100 epochs, batch 32, 640,
+patience 15, the optimizer left to Ultralytics) with the project's
+augmentation decision: geometric only on train (horizontal flip, mosaic,
+scale, ±5° rotation), no vertical flip, no HSV. The epoch is chosen on
+``val`` and the best weights are evaluated once more on ``val``; ``test`` is
+not touched. The val mAP at ``--screen-epoch`` is logged too, to check
+whether the ablation's short trainings rank combinations like full ones.
+
+One DataLoader worker by default; see ``scripts/train_segmenter.py`` for the
+Windows commit limit behind it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import subprocess
+from pathlib import Path
+
+import ultralytics
+import yaml
+
+from rmvaes.experiment import start_run
+from rmvaes.experiment.run import RUNS_DIR
+
+
+def parse_args() -> argparse.Namespace:
+    """Parse CLI options.
+
+    Returns:
+        args: Parsed arguments.
+    """
+    parser = argparse.ArgumentParser(description="用 ultralytics-hbd 在管線處理過的 LOD 上訓練 HBD 偵測器（#44）")
+    parser.add_argument("--data", required=True, type=Path, help="scripts/make_detection_data.py 產生的 data.yaml")
+    parser.add_argument("--model", default="yolo26n.yaml", help="模型設定（從頭訓練）或起始權重")
+    parser.add_argument("--fork", default="D:/AIProject/ultralytics", type=Path, help="ultralytics-hbd 的 repo，必須已放在 PYTHONPATH 最前面")
+    parser.add_argument("--name", required=True, help="run 名稱，例如 detector-c1")
+    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--patience", type=int, default=15)
+    parser.add_argument("--imgsz", type=int, default=640)
+    parser.add_argument("--batch", type=int, default=32)
+    parser.add_argument("--workers", type=int, default=1, help="DataLoader 的行程數；Windows 上每個約占 2 GB 認可記憶體")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--screen-epoch", type=int, default=30, help="另外記下這個 epoch 的 val mAP（消融的短訓練）")
+    parser.add_argument("--runs-dir", default=RUNS_DIR, type=Path, help="run 資料夾的上層（試跑時可指到暫存資料夾）")
+    return parser.parse_args()
+
+
+def fork_state(fork: Path) -> dict[str, str | bool]:
+    """Version and commit of the ultralytics package actually imported.
+
+    Args:
+        fork: Root of the ultralytics-hbd repository.
+
+    Returns:
+        state: ``version``, ``path``, ``commit``, ``dirty``.
+
+    Raises:
+        RuntimeError: ``ultralytics`` was not imported from ``fork``.
+    """
+    package = Path(ultralytics.__file__).resolve().parent
+    if fork.resolve() not in package.parents:
+        raise RuntimeError(
+            f"載入的 ultralytics 不是 ultralytics-hbd：{package}。請先設定 PYTHONPATH={fork}，再執行這支腳本"
+        )
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(fork), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    return {"version": ultralytics.__version__, "path": str(fork), "commit": git("rev-parse", "HEAD"),
+            "dirty": bool(git("status", "--porcelain", "--untracked-files=no"))}
+
+
+def epoch_scores(results_csv: Path, epoch: int) -> dict[str, float] | None:
+    """Val scores Ultralytics logged after one epoch.
+
+    Args:
+        results_csv: ``results.csv`` of the training.
+        epoch: 1-based epoch.
+
+    Returns:
+        scores: ``map50``, ``map50_95``, ``precision``, ``recall``, or ``None`` if the training stopped earlier.
+    """
+    with open(results_csv, encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            row = {key.strip(): value for key, value in row.items()}
+            if int(float(row["epoch"])) == epoch:
+                return {
+                    "map50": float(row["metrics/mAP50(B)"]), "map50_95": float(row["metrics/mAP50-95(B)"]),
+                    "precision": float(row["metrics/precision(B)"]), "recall": float(row["metrics/recall(B)"]),
+                }
+    return None
+
+
+def main() -> None:
+    """Train, pick the epoch on val, evaluate the best weights on val."""
+    args = parse_args()
+    fork = fork_state(args.fork)
+    from ultralytics import YOLO
+
+    with open(args.data, encoding="utf-8") as handle:
+        data = yaml.safe_load(handle)
+    train_args = {
+        "data": str(args.data), "epochs": args.epochs, "patience": args.patience, "imgsz": args.imgsz,
+        "batch": args.batch, "workers": args.workers, "seed": args.seed, "deterministic": True,
+        "pretrained": False,
+        "hsv_h": 0.0, "hsv_s": 0.0, "hsv_v": 0.0, "degrees": 5.0, "flipud": 0.0, "fliplr": 0.5,
+        "mosaic": 1.0, "scale": 0.5, "translate": 0.1,
+    }
+    cfg = {"model": args.model, "ultralytics": fork, "train": train_args, "data": data, "screen_epoch": args.screen_epoch}
+    files = {"data": args.data}
+    if Path(args.model).is_file():
+        files["init_weights"] = Path(args.model)
+    with start_run(name=args.name, experiment="detector", config=cfg, runs_dir=args.runs_dir, files=files) as run:
+        model = YOLO(args.model)
+        model.train(**train_args, project=str(run.path), name="train", exist_ok=True, plots=True)
+        train_dir = run.path / "train"
+        screen = epoch_scores(train_dir / "results.csv", args.screen_epoch)
+        if screen is not None:
+            run.log_metrics(f"val-epoch{args.screen_epoch}", overall=screen)
+        best = train_dir / "weights" / "best.pt"
+        metrics = YOLO(str(best)).val(data=str(args.data), split="val", imgsz=args.imgsz, batch=args.batch,
+                                      workers=args.workers, project=str(run.path), name="eval-val", exist_ok=True,
+                                      plots=True)
+        box = metrics.box
+        overall = {"map50": float(box.map50), "map50_95": float(box.map), "precision": float(box.mp),
+                   "recall": float(box.mr), "f1": float(2 * box.mp * box.mr / max(box.mp + box.mr, 1e-9))}
+        per_class = {
+            data["names"][int(c)]: {"ap50": float(box.ap50[i]), "ap50_95": float(box.ap[i])}
+            for i, c in enumerate(box.ap_class_index)
+        }
+        run.log_metrics("val", overall=overall, per_class=per_class)
+        print(f"val：mAP50 {overall['map50']:.4f}，mAP50-95 {overall['map50_95']:.4f}，"
+              f"P {overall['precision']:.4f}，R {overall['recall']:.4f}")
+        if screen is not None:
+            print(f"第 {args.screen_epoch} 個 epoch：mAP50 {screen['map50']:.4f}，mAP50-95 {screen['map50_95']:.4f}")
+        print(f"權重在 {best}")
+
+
+if __name__ == "__main__":
+    main()

@@ -278,6 +278,13 @@ uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-c
 # 加 --otsu：暗區權重用 Otsu 門檻（#58 的消融）
 ```
 
+訓練 HBD 偵測器（#44）：先用管線處理 LOD，再用 ultralytics-hbd 訓練（PyPI 的 ultralytics 會把 16-bit 影像讀成 8-bit）：
+
+```bash
+uv run python scripts/make_detection_data.py --data-root D:/datasets --out D:/datasets/LOD-det/c1   # 可加 --otsu / --no-denoise / --protect
+PYTHONPATH=D:/AIProject/ultralytics uv run python scripts/train_detector.py --data D:/datasets/LOD-det/c1/data.yaml --name detector-c1
+```
+
 ### 資料集與評估模組
 
 - **LOD**：`lod_images/` 需要成對的 `ldr-dark/`、`raw-dark/`，以及計算 mAP 用的 `labels/`、`data.yaml`。`rmvaes.datasets.lod.pair_folders()` 依檔名開頭的編號配對。

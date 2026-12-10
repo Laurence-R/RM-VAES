@@ -1,0 +1,25 @@
+{
+  "splits": [
+    "train",
+    "val"
+  ],
+  "out": "D:\\datasets\\LOD-det\\c1",
+  "weights": "D:\\AIProject\\RM-VAES\\weights\\yolo26n-sem-dark-hbd.pt",
+  "pipeline": {
+    "denoise": true,
+    "protect": false
+  },
+  "protector": null,
+  "classes": [
+    "bicycle",
+    "bottle",
+    "bus",
+    "car",
+    "chair",
+    "diningtable",
+    "motorbike",
+    "tvmonitor"
+  ],
+  "encoding": "BT.709 like RAW_dark, 16-bit PNG",
+  "batch": 8
+}

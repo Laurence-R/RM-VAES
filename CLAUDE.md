@@ -45,7 +45,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/methods.py` | 共用 RM-VAES 算子的對照方法：`linear`、`reinhard`、`clahe`、`l-r`（`imp2026_lr`，IMP2026 的管線，要用 `paths.LEGACY_SEGMENTER_WEIGHTS`） |
 | `rmvaes/baselines/` | 外部對照方法，目前有 `sci_pp.py`（SCI++）；ZeroDCE++ 待加入 |
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
-| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py`、`show_stages.py`、`check_otsu_lod.py` |
+| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py`、`show_stages.py`、`check_otsu_lod.py`、`make_detection_data.py`、`train_detector.py` |
 
 管線實作上要知道的事：
 
@@ -56,6 +56,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 - **IMP2026 版本對輸入曝光敏感。** 8-bit CLAHE（256 格直方圖）與遮罩分支（先 min-max）的結果取決於輸入在 `[0, 1]` 裡怎麼分布；輸入太暗時 CLAHE 輸出會變成常數。LOD 的 16-bit RAW 除以 65535 分布得夠開。
 - **LOD 的 `RAW_dark` 不是線性的。** 官方轉檔乘了每張不同的曝光比，再套 LibRaw 預設的 BT.709 曲線。雜訊模型、降噪、CLAHE 與逆向 ISP 都要先用 `rmvaes.encoding.decode()` 還原成線性值；IMP2026 版本（`l-r`）直接把編碼值當線性用。
 - **LOD 是在感測器解析度（6720×4480）轉檔後，才用 `cv2.resize` 的雙線性縮成 1200×800。** 雜訊與截在 0 都發生在縮小前；模擬 LOD 雜訊時要照這個順序（`rmvaes.unprocess.sensor_noise`）。
+- **偵測器在獨立的 git worktree 裡訓練**（例如 `git worktree add ../RM-VAES-train <分支>`，用主目錄的 `.venv/Scripts/python.exe`，`PYTHONPATH=D:/AIProject/ultralytics;<worktree>`）。訓練約兩小時，Windows 的 DataLoader worker 會重新 import 訓練腳本，在同一個目錄切分支會讓它失敗。log 要寫在 worktree 外，否則 run 會被標成 dirty。
 - **HBD 分割模型用 ultralytics-hbd 訓練。** 專案裝的 PyPI `ultralytics` 會把 16-bit 影像讀成 8-bit；`train_segmenter.py` 與 `check_segmenter_lod.py` 要用 `PYTHONPATH=D:/AIProject/ultralytics`（fork 的位置）放到前面。Windows 上 DataLoader 每個 worker 約占 2 GB 認可記憶體，訓練預設 1 個 worker，否則會超過認可上限（錯誤 1455，表面上是 cuDNN 錯誤）。
 - `linear_tm_gpu`、`reinhard_tm_gpu` 對齊 OpenCV，差別只在 Reinhard 的亮度權重用正確的 RGB 順序；`tests/test_tonemap.py` 鎖住等價性。
 
@@ -111,6 +112,9 @@ uv run python scripts/make_splits.py verify --data-root D:/datasets   # 手上�
 ## 工作流程
 
 1. 一個 issue 一條分支，直接從 `main` 開，做完開 PR 合回 `main`。不要疊 PR，不要直接 commit 到 `main`。
+   - 進度記在 GitHub 看板（<https://github.com/users/Laurence-R/projects/3>）：開始做設 In progress、訓練中設 Running、開 PR 設 Review、完成設 Done，跑出的 run 名稱填 Run ID。
+   - PR 內文寫 `Closes #N`，PR 才會連到 issue 與看板。issue 要留到分析才關的，把實作拆成 sub-issue 讓 PR 關閉。
+   - 新的 issue 掛到對應的 parent（目前開著的是 #66 架構消融、#69 最終比較）。
 2. 完成前：`uv run ruff check .`、`uv run pytest` 全過；動到 `rmvaes/` 的話，regression `compare` 也要過。
 3. 有新的決策、實驗數字或已知問題，才更新 `docs/STATUS.md`。完成的工作記在 PR 與 issue，不另外列清單。
 4. commit 訊息用 Conventional Commits（`feat:`、`fix:`、`refactor:`、`docs:`、`test:`、`chore:`），可加 scope。
