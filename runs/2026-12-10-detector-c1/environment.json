@@ -1,0 +1,45 @@
+{
+  "python": "3.13.17",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "packages": {
+    "torch": "2.14.1+cu130",
+    "torchvision": "0.29.1+cu130",
+    "ultralytics": "8.4.218",
+    "kornia": "0.8.3",
+    "numpy": "2.5.3",
+    "opencv-python": "5.0.0.93",
+    "tensorrt-cu12": null,
+    "pyyaml": "6.0.3"
+  },
+  "cuda": {
+    "available": true,
+    "cuda_runtime": "13.0",
+    "cudnn": 92400,
+    "driver": "621.40",
+    "devices": [
+      {
+        "name": "NVIDIA GeForce RTX 5070 Laptop GPU",
+        "memory_mb": 8123,
+        "capability": "12.0"
+      }
+    ]
+  },
+  "files": {
+    "segmenter_pt": {
+      "path": "weights/yolo26n-sem-dark-hbd.pt",
+      "sha256": "e0744bd0ba2dce6d5d87720d358c88fbd046651bd168c3f4ddb70adf33ed13b7",
+      "size_bytes": 3439879
+    },
+    "segmenter_engine": null,
+    "uv_lock": {
+      "path": "uv.lock",
+      "sha256": "5039482c2a8fba81058f390968285a8d9d9f695f24bf710cfb6a7436f665dfcd",
+      "size_bytes": 274307
+    },
+    "data": {
+      "path": "D:\\datasets\\LOD-det\\c1\\data.yaml",
+      "sha256": "7b01d795737dc9c07fde22aa055b6883e857d7cfd7481e464abef04f2800430e",
+      "size_bytes": 185
+    }
+  }
+}
