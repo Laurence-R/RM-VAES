@@ -1,0 +1,12 @@
+{
+  "commit": "01b717f25b9ebcfe8ca3c914cf1451a6267a5221",
+  "branch": "main",
+  "dirty": false,
+  "untracked": [
+    "runs/2026-12-10-detection-data-c3/config.json",
+    "runs/2026-12-10-detection-data-c3/environment.json",
+    "runs/2026-12-10-detection-data-c3/git.json",
+    "runs/2026-12-10-detection-data-c3/metrics.json",
+    "runs/2026-12-10-detection-data-c3/run.json"
+  ]
+}

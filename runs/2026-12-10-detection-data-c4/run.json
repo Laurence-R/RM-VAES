@@ -1,0 +1,19 @@
+{
+  "name": "2026-12-10-detection-data-c4",
+  "experiment": "detection-data",
+  "status": "finished",
+  "started_at": "2026-12-10T23:34:21+08:00",
+  "finished_at": "2026-12-10T23:37:21+08:00",
+  "duration_s": 179.8,
+  "argv": [
+    "scripts/make_detection_data.py",
+    "--data-root",
+    "D:/datasets",
+    "--out",
+    "D:/datasets/LOD-det/c4",
+    "--no-denoise",
+    "--protect"
+  ],
+  "tags": {},
+  "error": null
+}
