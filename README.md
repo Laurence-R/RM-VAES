@@ -283,6 +283,7 @@ uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-c
 ```bash
 uv run python scripts/make_detection_data.py --data-root D:/datasets --out D:/datasets/LOD-det/c1   # 可加 --otsu / --no-denoise / --protect
 PYTHONPATH=D:/AIProject/ultralytics uv run python scripts/train_detector.py --data D:/datasets/LOD-det/c1/data.yaml --name detector-c1
+PYTHONPATH=D:/AIProject/ultralytics uv run python scripts/eval_detector.py --detector runs/2026-12-10-detector-c1   # mAP 與信心 0.25 的 P、R、F1（#85）
 ```
 
 ### 資料集與評估模組
