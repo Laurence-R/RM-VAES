@@ -7,6 +7,10 @@ mAP uses 101-point interpolation. Precision, recall, and F1 are class means
 at IoU 0.5, taken at the confidence that maximizes mean F1. Score detections
 from a low confidence (e.g. 0.001) so the precision-recall curve is complete.
 
+``rates_at_confidence`` reads precision, recall, and F1 at one fixed confidence
+from per-class curves (such as the ones Ultralytics keeps), so that detectors
+are compared at the same operating point (#85).
+
 ``score_detector`` is the original pure-Python scorer. ``build_match_table`` and
 ``score_table`` are the vectorized version used by experiments: they add ignore
 regions and follow pycocotools, and ``bootstrap_map`` resamples them.
@@ -797,3 +801,50 @@ def bootstrap_map(
     with ProcessPoolExecutor(max_workers=len(chunks)) as pool:
         parts = list(pool.map(_score_draws, [tables] * len(chunks), chunks))
     return {name: np.concatenate([part[name] for part in parts]) for name in tables}
+
+
+def rates_at_confidence(
+    grid: np.ndarray,
+    precision: np.ndarray,
+    recall: np.ndarray,
+    confidence: float,
+) -> dict[str, Any]:
+    """Precision, recall, and F1 at one fixed confidence, from per-class curves.
+
+    Each curve gives, for every confidence on ``grid``, the precision or recall of
+    the detections at or above that confidence (at one IoU threshold). Values
+    between grid points are interpolated linearly.
+
+    Args:
+        grid: Increasing confidences, shape ``(K,)``.
+        precision: Precision per class, shape ``(C, K)``.
+        recall: Recall per class, shape ``(C, K)``.
+        confidence: Confidence to read, within ``grid``.
+
+    Returns:
+        rates: ``precision`` and ``recall`` (class means), ``f1`` (harmonic mean of
+        those two means), and ``per_class``: one ``(precision, recall, f1)`` per class.
+
+    Raises:
+        ValueError: The curves do not match ``grid`` or ``confidence`` is outside it.
+    """
+    grid = np.asarray(grid, dtype=np.float64)
+    precision = np.atleast_2d(np.asarray(precision, dtype=np.float64))
+    recall = np.atleast_2d(np.asarray(recall, dtype=np.float64))
+    if precision.shape != recall.shape or precision.shape[1] != grid.shape[0]:
+        raise ValueError(f"曲線形狀 {precision.shape}、{recall.shape} 和信心格點 {grid.shape} 不一致")
+    if not grid[0] <= confidence <= grid[-1]:
+        raise ValueError(f"信心 {confidence} 不在格點範圍 [{grid[0]}, {grid[-1]}] 內")
+
+    def f1_of(p: float, r: float) -> float:
+        return 2.0 * p * r / (p + r) if p + r > 0.0 else 0.0
+
+    per_class = []
+    for class_precision, class_recall in zip(precision, recall):
+        p = float(np.interp(confidence, grid, class_precision))
+        r = float(np.interp(confidence, grid, class_recall))
+        per_class.append((p, r, f1_of(p, r)))
+    mean_precision = float(np.mean([p for p, _r, _f in per_class])) if per_class else 0.0
+    mean_recall = float(np.mean([r for _p, r, _f in per_class])) if per_class else 0.0
+    return {"precision": mean_precision, "recall": mean_recall, "f1": f1_of(mean_precision, mean_recall),
+            "per_class": per_class}

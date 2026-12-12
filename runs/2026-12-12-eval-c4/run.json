@@ -1,0 +1,15 @@
+{
+  "name": "2026-12-12-eval-c4",
+  "experiment": "detector-eval",
+  "status": "finished",
+  "started_at": "2026-12-12T23:53:29+08:00",
+  "finished_at": "2026-12-12T23:53:43+08:00",
+  "duration_s": 13.9,
+  "argv": [
+    "scripts/eval_detector.py",
+    "--detector",
+    "runs/2026-12-11-detector-c4"
+  ],
+  "tags": {},
+  "error": null
+}

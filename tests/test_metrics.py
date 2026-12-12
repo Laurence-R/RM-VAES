@@ -1,8 +1,16 @@
 """Detection metrics in rmvaes.eval."""
 
+import numpy as np
 import pytest
 
-from rmvaes.eval.metrics import average_precision, box_iou, count_matches, percentile, score_detector
+from rmvaes.eval.metrics import (
+    average_precision,
+    box_iou,
+    count_matches,
+    percentile,
+    rates_at_confidence,
+    score_detector,
+)
 
 
 def test_count_matches_needs_same_class_and_iou():
@@ -63,3 +71,29 @@ def test_percentile_interpolates():
     assert percentile([], 0.5) == 0.0
     assert percentile([1, 2, 3, 4], 0.5) == pytest.approx(2.5)
     assert percentile([5.0], 0.99) == 5.0
+
+
+def test_rates_at_confidence_reads_and_interpolates_curves():
+    grid = np.array([0.0, 0.5, 1.0])
+    precision = np.array([[0.2, 0.6, 1.0], [0.4, 0.8, 1.0]])
+    recall = np.array([[1.0, 0.6, 0.0], [0.8, 0.4, 0.0]])
+
+    on_grid = rates_at_confidence(grid, precision, recall, 0.5)
+    assert on_grid["precision"] == pytest.approx(0.7)
+    assert on_grid["recall"] == pytest.approx(0.5)
+    assert on_grid["f1"] == pytest.approx(2 * 0.7 * 0.5 / 1.2)
+    assert on_grid["per_class"][0] == pytest.approx((0.6, 0.6, 0.6))
+
+    between = rates_at_confidence(grid, precision, recall, 0.25)
+    assert between["per_class"][0][:2] == pytest.approx((0.4, 0.8))
+    assert between["per_class"][1][:2] == pytest.approx((0.6, 0.6))
+
+
+def test_rates_at_confidence_handles_empty_classes_and_rejects_bad_input():
+    grid = np.array([0.0, 1.0])
+    zero = rates_at_confidence(grid, np.zeros((1, 2)), np.zeros((1, 2)), 0.25)
+    assert zero["f1"] == 0.0 and zero["per_class"] == [(0.0, 0.0, 0.0)]
+    with pytest.raises(ValueError):
+        rates_at_confidence(grid, np.zeros((1, 3)), np.zeros((1, 3)), 0.25)
+    with pytest.raises(ValueError):
+        rates_at_confidence(grid, np.zeros((1, 2)), np.zeros((1, 2)), 1.5)
