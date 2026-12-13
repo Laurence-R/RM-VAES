@@ -4,7 +4,7 @@
 
 Every ``RAW_dark`` frame of the chosen splits goes through
 :func:`rmvaes.pipeline.process_batch` with the options of one ablation
-combination (``--otsu``, ``--no-denoise``, ``--protect``), and is written as a 16-bit PNG
+combination (``--otsu`` or ``--uniform``, ``--no-denoise``, ``--protect``), and is written as a 16-bit PNG
 with the same BT.709 encoding as the input. The VOC boxes become YOLO labels
 with the class ids of :data:`rmvaes.eval.detection.LOD_CLASSES`.
 
@@ -50,7 +50,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--splits", nargs="+", default=["train", "val"], choices=("train", "val", "test"),
                         help="要產生的 split，預設 train val；test 留到最後")
     parser.add_argument("--weights", default=SEGMENTER_WEIGHTS, type=Path, help="HBD 暗區分割模型")
-    parser.add_argument("--otsu", action="store_true", help="暗區權重改用亮度的 Otsu 門檻（#58 的消融）")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--otsu", action="store_true", help="暗區權重改用亮度的 Otsu 門檻（#58 的消融）")
+    source.add_argument("--uniform", action="store_true", help="暗區權重全為 1，整張增強（#91 的對照組）")
     parser.add_argument("--no-denoise", action="store_true", help="不估雜訊也不降噪（#59 的消融）")
     parser.add_argument("--protect", action="store_true", help="加上 YOLO-seg 物體保護（#57 的消融）")
     parser.add_argument("--protector", default=PROTECTOR_WEIGHTS, type=Path, help="物體保護模型 .pt，engine 放在旁邊")
@@ -92,23 +94,24 @@ def main() -> None:
     split_list = SPLITS_DIR / "lod.json"
     splits = manifest.load(split_list)["splits"]
     image_folder = IMAGE_SETS["lod-raw-dark"][0]
-    options = {"weight_source": "otsu" if args.otsu else "segmenter", "denoise": not args.no_denoise,
+    weight_source = "otsu" if args.otsu else "uniform" if args.uniform else "segmenter"
+    options = {"weight_source": weight_source, "denoise": not args.no_denoise,
                "protect": args.protect}
     cfg = {
-        "splits": args.splits, "out": str(args.out), "weights": None if args.otsu else str(args.weights),
+        "splits": args.splits, "out": str(args.out), "weights": str(args.weights) if weight_source == "segmenter" else None,
         "pipeline": options,
         "protector": str(args.protector) if args.protect else None, "classes": list(LOD_CLASSES),
         "encoding": "BT.709 like RAW_dark, 16-bit PNG", "batch": BATCH,
     }
     files = {"split": split_list}
-    if not args.otsu:
+    if weight_source == "segmenter":
         files["segmenter"] = args.weights
     if args.protect:
         files["protector_engine"] = args.protector.with_suffix(".engine")
     name = args.name or f"detection-data-{args.out.name}"
     device = torch.device("cuda")
     with start_run(name=name, experiment="detection-data", config=cfg, runs_dir=args.runs_dir, files=files) as run:
-        model = None if args.otsu else load_segmenter(args.weights).to(device)
+        model = load_segmenter(args.weights).to(device) if weight_source == "segmenter" else None
         protector = load_protector(args.protector) if args.protect else None
         undenoised: list[str] = []
         with torch.inference_mode():
