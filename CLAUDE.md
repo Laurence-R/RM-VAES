@@ -4,7 +4,7 @@
 
 ## 專案一句話
 
-RM-VAES 是夜間自駕的影像前處理：神經網路只畫暗區權重，像素由降噪、CLAHE 這些可解釋的算子修改，目標是讓下游 YOLO 偵測得更好。IMP2026 論文的版本是 HDR → 8-bit LDR（CLAHE、高斯融合、Reinhard，RTX 3080 上約 12 ms）；目前的程式是全程高位元的新管線（#43）：RAW_dark → 降噪 → {高位元 CLAHE、暗區分割} → 雙線性權重融合 → 16-bit，給高位元偵測器。目前在研究階段：只用 LOD 資料集，演算法會修改、實驗從頭重跑；計畫見 `docs/STATUS.md`。
+RM-VAES 是夜間自駕的影像前處理：神經網路只畫暗區權重，像素由降噪、CLAHE 這些可解釋的算子修改，目標是讓下游 YOLO 偵測得更好。IMP2026 論文的版本是 HDR → 8-bit LDR（CLAHE、高斯融合、Reinhard，RTX 3080 上約 12 ms）；目前的程式是全程高位元的新管線（#43）：RAW_dark → 降噪 → {高位元 CLAHE、暗區分割} → 雙線性權重融合 → 16-bit，給高位元偵測器。目前在研究階段：**2026-12-13 起改以 ROD（Sony IMX490 24-bit 車載日夜場景的原始 RAW）為主資料集，從頭重建（#99）**。LOD 公開的 `RAW_dark` 不是原始 RAW（已去馬賽克、乘曝光比、套 BT.709、縮小，沒有相機參數），以下關於 LOD 的程式與說明都是舊結果，保留參考、不再用於新實驗。計畫見 `docs/STATUS.md`。
 
 ## 文件只有三份
 
@@ -98,6 +98,17 @@ with start_run(name="lr-seed0", experiment="main-table", config=cfg,
 - `dirty` 不計 `runs/` 底下未追蹤的檔案（其他還沒 commit 的 run，例如訓練前產生資料的 run），但 `untracked` 照樣列出；其他未追蹤的檔案、追蹤檔的修改都算 dirty（#71）。
 - run 資料夾裡新增的檔案預設不進版控；真的要追蹤某個小檔，到 `.gitignore` 加例外（`tests/test_experiment.py` 會檢查規則）。
 
+## 換一台機器
+
+對話記憶不會跟著換機器，接手時依序看：本檔 → `docs/STATUS.md` 的「下一步」與決策紀錄 → GitHub 看板與進行中的 issue（目前是 #99 與 sub-issue）。
+
+1. repo clone 到 `D:/AIProject/RM-VAES`，[ultralytics-hbd fork](https://github.com/Laurence-R/ultralytics)（`main`）clone 到 `D:/AIProject/ultralytics`。路徑相同，訓練腳本、`PYTHONPATH` 與 Claude Code 的記憶資料夾才都對得上。
+2. `uv sync`。torch 與 TensorRT 用 CUDA 13 的版本（`pyproject.toml`），NVIDIA 驅動要支援 CUDA 13。
+3. `gh auth login`（看板、issue、PR 都靠 `gh`）。
+4. engine 綁定 GPU：在新機器上重新執行 `scripts/export_engine.py`（含 `--protector`），再 `uv run pytest`。
+5. `.regression/` 不在版控：修改 `rmvaes/` 前要先在這台機器上 `regression.py record`。
+6. 資料集根目錄一律用參數傳入；新機器的路徑記在 `docs/STATUS.md` 的現況。
+
 ## 常用指令（Windows，PowerShell 或 Git Bash）
 
 ```bash
@@ -116,7 +127,7 @@ uv run python scripts/make_splits.py verify --data-root D:/datasets   # 手上�
 2. **雙 stream 的結果要和單 stream 參考相同。** 動到 `pipeline.py` 的 stream、執行緒或記憶體池時，在有 GPU 的機器上執行 `uv run pytest -m gpu`。
 3. **論文數字不能改。** README 的表格是投稿結果。新數字記在 `docs/STATUS.md`。
 4. **不要 commit 資料或產物**：`input-images/`、`input-videos/`、`lod_images/`、`*.engine`、`.regression/`、run 資料夾裡的權重與預測結果。run 資料夾的五個小檔（`run.json`、`config.json`、`metrics.json`、`git.json`、`environment.json`）要 commit。
-5. **語言**：給使用者看的訊息（print、例外訊息）用繁體中文；docstring 與註解用英文，Google 風格（`Args:` / `Returns:` / `Raises:`）。
+5. **語言**：和使用者對話、給使用者看的訊息（print、例外訊息）都用繁體中文；docstring 與註解用英文，Google 風格（`Args:` / `Returns:` / `Raises:`）。
 6. **評估指標是純函式。** `rmvaes/eval/metrics.py` 不碰 GPU、不讀檔，改動要有 `tests/test_metrics.py` 的測試。
 7. **`data/splits/` 的清單一旦定案，就不要重新產生覆蓋。** 實驗只讀清單。真的要改切分，要在 `docs/STATUS.md` 寫下原因，之前的成績全部作廢重跑。資料集的根目錄各機器不同，一律用參數傳入。
 8. 用 Python 寫 JSON 或設定檔。PowerShell 5.1 的 `Set-Content -Encoding utf8` 會加 BOM，`json.loads` 讀不了。
@@ -128,5 +139,5 @@ uv run python scripts/make_splits.py verify --data-root D:/datasets   # 手上�
    - PR 內文寫 `Closes #N`，PR 才會連到 issue 與看板。issue 要留到分析才關的，把實作拆成 sub-issue 讓 PR 關閉。
    - 新的 issue 掛到對應的 parent（目前開著的是 #66 架構消融、#69 最終比較）。
 2. 完成前：`uv run ruff check .`、`uv run pytest` 全過；動到 `rmvaes/` 的話，regression `compare` 也要過。
-3. 有新的決策、實驗數字或已知問題，才更新 `docs/STATUS.md`。完成的工作記在 PR 與 issue，不另外列清單。
+3. 有新的決策、實驗數字或已知問題，才更新 `docs/STATUS.md`。FigJam 看板（<https://www.figma.com/board/LA2LjX1lUZiGlAh6XLU0Wt/RM-VAES-Design>）的「路線圖」和 GitHub 看板一起更新：節點顏色對應狀態（圖例在路線圖底部）。完成的工作記在 PR 與 issue，不另外列清單。
 4. commit 訊息用 Conventional Commits（`feat:`、`fix:`、`refactor:`、`docs:`、`test:`、`chore:`），可加 scope。
