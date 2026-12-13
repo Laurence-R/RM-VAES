@@ -1,0 +1,17 @@
+{
+  "name": "2026-12-13-eval-c5",
+  "experiment": "detector-eval",
+  "status": "finished",
+  "started_at": "2026-12-13T02:14:21+08:00",
+  "finished_at": "2026-12-13T02:14:34+08:00",
+  "duration_s": 13.2,
+  "argv": [
+    "scripts/eval_detector.py",
+    "--detector",
+    "D:/AIProject/RM-VAES/runs/2026-12-13-detector-c5",
+    "--runs-dir",
+    "D:/AIProject/RM-VAES/runs"
+  ],
+  "tags": {},
+  "error": null
+}

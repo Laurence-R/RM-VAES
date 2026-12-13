@@ -1,0 +1,19 @@
+{
+  "name": "2026-12-13-detector-c5",
+  "experiment": "detector",
+  "status": "finished",
+  "started_at": "2026-12-13T00:12:39+08:00",
+  "finished_at": "2026-12-13T02:14:17+08:00",
+  "duration_s": 7298.3,
+  "argv": [
+    "scripts/train_detector.py",
+    "--data",
+    "D:/datasets/LOD-det/c5/data.yaml",
+    "--name",
+    "detector-c5",
+    "--runs-dir",
+    "D:/AIProject/RM-VAES/runs"
+  ],
+  "tags": {},
+  "error": null
+}
