@@ -116,6 +116,22 @@ def test_otsu_on_the_mask_stream_equals_the_single_stream_reference(setup, prote
     assert float(streamed.mask.min()) >= 0 and float(streamed.mask.max()) <= 1
 
 
+def test_uniform_weight_leaves_only_the_objects_out(setup, protector):
+    from rmvaes.pipeline import _process_batch_sequential, process_batch
+
+    _model, hdrs = setup
+    batch = hdrs[0].unsqueeze(0)
+    with torch.inference_mode():
+        reference = _process_batch_sequential(batch, None, None, previews=True, protector=protector,
+                                              weight_source="uniform")
+        streamed = process_batch(batch, None, previews=True, protector=protector, weight_source="uniform")
+        plain = process_batch(batch, None, previews=True, weight_source="uniform")
+    assert torch.equal(streamed.fused, reference.fused)
+    assert torch.equal(streamed.mask, reference.mask)
+    assert torch.equal(plain.mask, torch.ones_like(plain.mask))
+    assert torch.equal(streamed.mask, 1 - streamed.objects)
+
+
 def test_dark_weight_is_a_probability(setup):
     from rmvaes.pipeline import process_batch
 

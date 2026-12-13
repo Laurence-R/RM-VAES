@@ -50,7 +50,7 @@ STAGE_NAMES = (
 )
 """Keys of :attr:`PipelineResult.stages`, in graph order."""
 
-WEIGHT_SOURCES = ("segmenter", "otsu")
+WEIGHT_SOURCES = ("segmenter", "otsu", "uniform")
 """Where the dark weight ``W`` comes from: the HBD segmenter, or an Otsu threshold on luminance (#58)."""
 
 _BRANCH_STREAMS: dict[str, tuple[torch.cuda.Stream, torch.cuda.Stream, torch.cuda.Stream]] = {}
@@ -259,7 +259,7 @@ def _dark_weight(encoded: torch.Tensor, denoised: torch.Tensor, model: YOLO | No
     Args:
         encoded: Denoised BT.709-encoded RGB, the segmenter's input.
         denoised: Denoised linear RGB, the threshold's input.
-        model: HBD segmenter; unused for ``"otsu"``.
+        model: HBD segmenter; unused for ``"otsu"`` and ``"uniform"``.
         weight_source: One of :data:`WEIGHT_SOURCES`.
 
     Returns:
@@ -267,6 +267,8 @@ def _dark_weight(encoded: torch.Tensor, denoised: torch.Tensor, model: YOLO | No
     """
     if weight_source == "otsu":
         return otsu_weights(denoised)
+    if weight_source == "uniform":
+        return torch.ones_like(denoised[:, :1])
     return extract_dark_weights(encoded, model)
 
 
@@ -427,7 +429,7 @@ def process_batch(
             on ``model``'s device; for LOD, ``RAW_dark / 65535``.
         model: High-bit-depth dark-region segmenter (default
             :data:`rmvaes.paths.SEGMENTER_WEIGHTS`) on the same device; may be
-            ``None`` with ``weight_source="otsu"``.
+            ``None`` with ``weight_source="otsu"`` or ``"uniform"``.
         noise: Noise parameters from an earlier call to reuse (for example on the
             next frames of a video), or ``None`` to estimate them for this batch.
         profile: Record per-stage CUDA events. Ignored off CUDA.
@@ -439,7 +441,8 @@ def process_batch(
             (the #57 ablation). ``None`` fuses with ``W``.
         weight_source: ``"segmenter"`` takes ``W`` from the segmenter;
             ``"otsu"`` from an Otsu threshold on the denoised luminance (the #58
-            ablation, :func:`rmvaes.threshold.otsu_weights`).
+            ablation, :func:`rmvaes.threshold.otsu_weights`); ``"uniform"`` sets
+            ``W = 1`` everywhere, a control that enhances the whole frame (#91).
 
     Returns:
         result: See :class:`PipelineResult`. The fused image is identical

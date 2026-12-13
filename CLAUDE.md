@@ -26,7 +26,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 
 | 位置 | 內容 |
 | --- | --- |
-| `rmvaes/pipeline.py` | `process_batch(hdr, model, noise=None, denoise=True)` 是唯一入口；輸入 `(N, 3, H, W)` 的 BT.709 編碼 RGB `[0, 1]`（`RAW_dark / 65535`），`.fused` 是同樣編碼的高位元輸出，`.noise` 可傳回 `noise=` 重用；`denoise=False` 跳過雜訊估計與降噪（#59 的消融）；`protector=load_protector()` 加上物體保護（#57），`.objects` 是物體遮罩 M；`weight_source="otsu"` 讓 W 改用 Otsu 門檻（#58），這時 `model` 可以是 `None` |
+| `rmvaes/pipeline.py` | `process_batch(hdr, model, noise=None, denoise=True)` 是唯一入口；輸入 `(N, 3, H, W)` 的 BT.709 編碼 RGB `[0, 1]`（`RAW_dark / 65535`），`.fused` 是同樣編碼的高位元輸出，`.noise` 可傳回 `noise=` 重用；`denoise=False` 跳過雜訊估計與降噪（#59 的消融）；`protector=load_protector()` 加上物體保護（#57），`.objects` 是物體遮罩 M；`weight_source="otsu"` 讓 W 改用 Otsu 門檻（#58），`"uniform"` 讓 W 全為 1（#91 的對照組），這兩種 `model` 可以是 `None` |
 | `rmvaes/config.py`、`paths.py` | 超參數只放 `config.py`；路徑只透過 `paths.py`（`REPO_ROOT`、`resolve_repo_path`） |
 | `rmvaes/segmenter.py`、`enhance.py`、`io.py` | 分割推論（新管線用 `extract_dark_weights`：float letterbox、軟權重；`extract_dark_masks` 是舊的 8-bit 路徑）、融合、讀寫（`save_hbd_images` 存 16-bit PNG） |
 | `rmvaes/protector.py` | 物體保護（#57）：COCO 預訓練 YOLO26n-seg 的 end2end engine，`detect_objects` 把信心 > `PROTECT_CONF` 的實例遮罩合成軟遮罩 M（`object_logits`），融合用 `W' = W × (1 − M)` |
