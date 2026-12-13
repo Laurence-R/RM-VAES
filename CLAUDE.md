@@ -103,7 +103,7 @@ with start_run(name="lr-seed0", experiment="main-table", config=cfg,
 對話記憶不會跟著換機器，接手時依序看：本檔 → `docs/STATUS.md` 的「下一步」與決策紀錄 → GitHub 看板與進行中的 issue（目前是 #99 與 sub-issue）。
 
 1. repo 放在哪個資料夾都可以（RTX 3080 上是 `E:/RM-VAES`），[ultralytics-hbd fork](https://github.com/Laurence-R/ultralytics)（`main`）clone 到 repo 旁邊的 `ultralytics`（例如 `E:/ultralytics`）。訓練與評估腳本的 `--fork` 預設就是 repo 的上一層加 `ultralytics`，`PYTHONPATH` 也照這個位置設。
-2. `uv sync`。torch 與 TensorRT 用 CUDA 13 的版本（`pyproject.toml`），NVIDIA 驅動要支援 CUDA 13（R580 以上；`nvidia-smi` 右上角的 CUDA Version 要是 13.x），否則 `torch.cuda.is_available()` 是 False。
+2. `uv sync`。torch 與 TensorRT 用 CUDA 12.6 的版本（`pyproject.toml`），支援到 RTX 40 系列（sm_90），RTX 50 系列（sm_120）不能用；`nvidia-smi` 右上角的 CUDA Version 要是 12.6 以上。裝完確認 `torch.cuda.is_available()` 是 True。
 3. `gh auth login`（看板、issue、PR 都靠 `gh`）。
 4. engine 綁定 GPU：在新機器上重新執行 `scripts/export_engine.py`（含 `--protector`），再 `uv run pytest`。
 5. `.regression/` 不在版控：修改 `rmvaes/` 前要先在這台機器上 `regression.py record`。
