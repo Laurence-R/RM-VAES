@@ -1,0 +1,15 @@
+{
+  "name": "2026-12-13-rod-noise",
+  "experiment": "rod-noise",
+  "status": "finished",
+  "started_at": "2026-12-13T23:09:49+08:00",
+  "finished_at": "2026-12-13T23:13:11+08:00",
+  "duration_s": 201.9,
+  "argv": [
+    "scripts/measure_rod_noise.py",
+    "--data-root",
+    "E:/datasets"
+  ],
+  "tags": {},
+  "error": null
+}
