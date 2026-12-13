@@ -1,0 +1,18 @@
+{
+  "data-train": {
+    "overall": {
+      "images": 1600.0,
+      "boxes": 7142.0,
+      "undenoised": 0.0
+    },
+    "per_class": {}
+  },
+  "data-val": {
+    "overall": {
+      "images": 200.0,
+      "boxes": 909.0,
+      "undenoised": 0.0
+    },
+    "per_class": {}
+  }
+}

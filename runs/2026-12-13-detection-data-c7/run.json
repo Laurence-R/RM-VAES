@@ -1,0 +1,19 @@
+{
+  "name": "2026-12-13-detection-data-c7",
+  "experiment": "detection-data",
+  "status": "finished",
+  "started_at": "2026-12-13T00:06:10+08:00",
+  "finished_at": "2026-12-13T00:09:11+08:00",
+  "duration_s": 181.3,
+  "argv": [
+    "scripts/make_detection_data.py",
+    "--data-root",
+    "D:/datasets",
+    "--out",
+    "D:/datasets/LOD-det/c7",
+    "--otsu",
+    "--no-denoise"
+  ],
+  "tags": {},
+  "error": null
+}
