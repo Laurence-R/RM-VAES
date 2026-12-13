@@ -1,0 +1,17 @@
+{
+  "name": "2026-12-13-eval-uniform",
+  "experiment": "detector-eval",
+  "status": "finished",
+  "started_at": "2026-12-13T14:08:03+08:00",
+  "finished_at": "2026-12-13T14:08:16+08:00",
+  "duration_s": 13.0,
+  "argv": [
+    "scripts/eval_detector.py",
+    "--detector",
+    "D:/AIProject/RM-VAES/runs/2026-12-13-detector-uniform",
+    "--runs-dir",
+    "D:/AIProject/RM-VAES/runs"
+  ],
+  "tags": {},
+  "error": null
+}
