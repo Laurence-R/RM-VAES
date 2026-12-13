@@ -10,6 +10,7 @@
 - **2026-12-13 停止所有 LOD 上的工作，改以 ROD 為主資料集從頭重建（#99，見決策紀錄）。** LOD 公開的 `RAW_dark` 不是原始 RAW。以下關於 LOD 的現況、已知問題與實驗數字都是舊結果，保留供參考，不再更新。
 - 重新開始（2026-12-05）：只用 LOD，演算法改成全程高位元（HBD）的新管線，實驗從頭重跑。架構與計畫在 FigJam 看板 <https://www.figma.com/board/LA2LjX1lUZiGlAh6XLU0Wt/RM-VAES-Design>。
 - 環境：RTX 5070 Laptop，CUDA 13（見決策紀錄）。
+- RTX 3080（ROD 的開發與訓練機，2026-12-13 接手）：repo 在 `E:/RM-VAES`，ultralytics-hbd 在 `E:/ultralytics`，資料集根目錄 `E:/datasets`（ROD 在 `E:/datasets/ROD`）。驅動 560.94 只支援到 CUDA 12.6，要升級到 R580 以上才能用 GPU。
 - LOD 清單已定案：`data/splits/lod.json`。
 - `RAW_dark` 是曝光比放大後再套 BT.709 曲線的影像，新管線第一步先還原成線性值（#38）。
 - LOD 是在感測器解析度（6720×4480）轉檔後，才用 `cv2.resize` 的雙線性縮成 1200×800（#41，由雜訊的 5 像素週期確認）。

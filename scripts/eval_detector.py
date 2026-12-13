@@ -1,6 +1,6 @@
 """Evaluate a trained HBD detector on val at a fixed operating point (#85).
 
-    PYTHONPATH=D:/AIProject/ultralytics uv run python scripts/eval_detector.py \\
+    PYTHONPATH=../ultralytics uv run python scripts/eval_detector.py \\
         --detector runs/2026-12-10-detector-c1
 
 The detector run comes from ``scripts/train_detector.py``; its ``best.pt`` and
@@ -25,6 +25,7 @@ from train_detector import fork_state
 from rmvaes.eval.metrics import rates_at_confidence
 from rmvaes.experiment import start_run
 from rmvaes.experiment.run import RUNS_DIR
+from rmvaes.paths import REPO_ROOT
 
 DETECTOR_PREFIX = "detector-"
 
@@ -40,7 +41,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--conf", type=float, default=0.25, help="讀 P、R、F1 的信心門檻")
     parser.add_argument("--name", help="run 名稱；預設把偵測器 run 名稱的 detector- 換成 eval-，例如 eval-c1")
     parser.add_argument("--workers", type=int, default=1, help="DataLoader 的行程數")
-    parser.add_argument("--fork", default="D:/AIProject/ultralytics", type=Path, help="ultralytics-hbd 的 repo，必須已放在 PYTHONPATH 最前面")
+    parser.add_argument("--fork", default=REPO_ROOT.parent / "ultralytics", type=Path,
+                        help="ultralytics-hbd 的 repo（預設是 repo 旁邊的 ultralytics），必須已放在 PYTHONPATH 最前面")
     parser.add_argument("--runs-dir", default=RUNS_DIR, type=Path, help="run 資料夾的上層")
     return parser.parse_args()
 

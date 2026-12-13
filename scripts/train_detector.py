@@ -1,6 +1,6 @@
 """Train the HBD YOLO detector on a pipeline-processed LOD dataset with ultralytics-hbd (#44).
 
-    PYTHONPATH=D:/AIProject/ultralytics uv run python scripts/train_detector.py \\
+    PYTHONPATH=../ultralytics uv run python scripts/train_detector.py \\
         --data D:/datasets/LOD-det/c1/data.yaml --name detector-c1
 
 The dataset comes from ``scripts/make_detection_data.py`` (16-bit PNG, BT.709
@@ -33,6 +33,7 @@ import yaml
 
 from rmvaes.experiment import start_run
 from rmvaes.experiment.run import RUNS_DIR
+from rmvaes.paths import REPO_ROOT
 
 
 def parse_args() -> argparse.Namespace:
@@ -44,7 +45,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="用 ultralytics-hbd 在管線處理過的 LOD 上訓練 HBD 偵測器（#44）")
     parser.add_argument("--data", required=True, type=Path, help="scripts/make_detection_data.py 產生的 data.yaml")
     parser.add_argument("--model", default="yolo26n.yaml", help="模型設定（從頭訓練）或起始權重")
-    parser.add_argument("--fork", default="D:/AIProject/ultralytics", type=Path, help="ultralytics-hbd 的 repo，必須已放在 PYTHONPATH 最前面")
+    parser.add_argument("--fork", default=REPO_ROOT.parent / "ultralytics", type=Path,
+                        help="ultralytics-hbd 的 repo（預設是 repo 旁邊的 ultralytics），必須已放在 PYTHONPATH 最前面")
     parser.add_argument("--name", required=True, help="run 名稱，例如 detector-c1")
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--patience", type=int, default=15)

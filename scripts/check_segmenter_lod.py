@@ -1,6 +1,6 @@
 """Compare the old and the new dark segmenter on LOD frames, which have no shadow labels.
 
-    PYTHONPATH=D:/AIProject/ultralytics uv run python scripts/check_segmenter_lod.py \\
+    PYTHONPATH=../ultralytics uv run python scripts/check_segmenter_lod.py \\
         --weights runs/<run>/train/weights/best.pt --data-root D:/datasets
 
 LOD has no masks, so the check is how much of each frame each model calls

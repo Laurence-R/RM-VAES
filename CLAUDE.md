@@ -57,7 +57,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 - **LOD 的 `RAW_dark` 不是線性的。** 官方轉檔乘了每張不同的曝光比，再套 LibRaw 預設的 BT.709 曲線。雜訊模型、降噪、CLAHE 與逆向 ISP 都要先用 `rmvaes.encoding.decode()` 還原成線性值；IMP2026 版本（`l-r`）直接把編碼值當線性用。
 - **LOD 是在感測器解析度（6720×4480）轉檔後，才用 `cv2.resize` 的雙線性縮成 1200×800。** 雜訊與截在 0 都發生在縮小前；模擬 LOD 雜訊時要照這個順序（`rmvaes.unprocess.sensor_noise`）。
 - **長時間的訓練（偵測器每個約 2 小時）照這個做法**（#71）：
-  - 在獨立的 git worktree 裡跑（`git worktree add ../RM-VAES-train <分支>`），用主目錄的 `.venv/Scripts/python.exe`，`PYTHONPATH=D:/AIProject/ultralytics;<worktree>`。Windows 的 DataLoader worker 會重新 import 訓練腳本，在同一個目錄切分支會讓訓練失敗。
+  - 在獨立的 git worktree 裡跑（`git worktree add ../RM-VAES-train <分支>`），用主目錄的 `.venv/Scripts/python.exe`，`PYTHONPATH=<fork>;<worktree>`（`<fork>` 見「換一台機器」）。Windows 的 DataLoader worker 會重新 import 訓練腳本，在同一個目錄切分支會讓訓練失敗。
   - `--runs-dir` 指向**主目錄的 `runs/`**，run 與權重只放這一個地方。`git worktree remove` 會刪掉 worktree 裡被 git 忽略的檔案（2026-12-07 的 C1 權重就是這樣遺失），移除前先 `git status --ignored` 確認裡面沒有要留的東西。
   - log 寫到主目錄的 `runs/<run 名稱>.log`（`runs/` 底下的檔案被忽略），不要寫在 worktree 裡，否則 run 會被標成 dirty。
   - 用 Windows 工作排程器執行，不要掛在 Claude Code 的背景工作底下（工作階段結束時會被終止）。排程會開一個 Windows Terminal 視窗，不要關；筆電要接電源、不要睡眠。
@@ -68,7 +68,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
     Start-ScheduledTask -TaskName <名稱>     # 中止：Stop-ScheduledTask；用完：Unregister-ScheduledTask
     ```
   - 訓練中不要用 Excel 開 run 資料夾的檔案：Excel 會鎖檔，ultralytics 下一個 epoch 寫 `results.csv` 時失敗而中止。要看就用 VS Code、記事本，或先複製一份。
-- **HBD 分割模型用 ultralytics-hbd 訓練。** 專案裝的 PyPI `ultralytics` 會把 16-bit 影像讀成 8-bit；`train_segmenter.py` 與 `check_segmenter_lod.py` 要用 `PYTHONPATH=D:/AIProject/ultralytics`（fork 的位置）放到前面。Windows 上 DataLoader 每個 worker 約占 2 GB 認可記憶體，訓練預設 1 個 worker，否則會超過認可上限（錯誤 1455，表面上是 cuDNN 錯誤）。
+- **HBD 分割模型用 ultralytics-hbd 訓練。** 專案裝的 PyPI `ultralytics` 會把 16-bit 影像讀成 8-bit；`train_segmenter.py` 與 `check_segmenter_lod.py` 要用 `PYTHONPATH=../ultralytics`（fork 的位置）放到前面。Windows 上 DataLoader 每個 worker 約占 2 GB 認可記憶體，訓練預設 1 個 worker，否則會超過認可上限（錯誤 1455，表面上是 cuDNN 錯誤）。
 - `linear_tm_gpu`、`reinhard_tm_gpu` 對齊 OpenCV，差別只在 Reinhard 的亮度權重用正確的 RGB 順序；`tests/test_tonemap.py` 鎖住等價性。
 
 ## 實驗紀錄（`rmvaes/experiment/`）
@@ -102,8 +102,8 @@ with start_run(name="lr-seed0", experiment="main-table", config=cfg,
 
 對話記憶不會跟著換機器，接手時依序看：本檔 → `docs/STATUS.md` 的「下一步」與決策紀錄 → GitHub 看板與進行中的 issue（目前是 #99 與 sub-issue）。
 
-1. repo clone 到 `D:/AIProject/RM-VAES`，[ultralytics-hbd fork](https://github.com/Laurence-R/ultralytics)（`main`）clone 到 `D:/AIProject/ultralytics`。路徑相同，訓練腳本、`PYTHONPATH` 與 Claude Code 的記憶資料夾才都對得上。
-2. `uv sync`。torch 與 TensorRT 用 CUDA 13 的版本（`pyproject.toml`），NVIDIA 驅動要支援 CUDA 13。
+1. repo 放在哪個資料夾都可以（RTX 3080 上是 `E:/RM-VAES`），[ultralytics-hbd fork](https://github.com/Laurence-R/ultralytics)（`main`）clone 到 repo 旁邊的 `ultralytics`（例如 `E:/ultralytics`）。訓練與評估腳本的 `--fork` 預設就是 repo 的上一層加 `ultralytics`，`PYTHONPATH` 也照這個位置設。
+2. `uv sync`。torch 與 TensorRT 用 CUDA 13 的版本（`pyproject.toml`），NVIDIA 驅動要支援 CUDA 13（R580 以上；`nvidia-smi` 右上角的 CUDA Version 要是 13.x），否則 `torch.cuda.is_available()` 是 False。
 3. `gh auth login`（看板、issue、PR 都靠 `gh`）。
 4. engine 綁定 GPU：在新機器上重新執行 `scripts/export_engine.py`（含 `--protector`），再 `uv run pytest`。
 5. `.regression/` 不在版控：修改 `rmvaes/` 前要先在這台機器上 `regression.py record`。
