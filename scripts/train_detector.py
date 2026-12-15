@@ -133,6 +133,18 @@ def input_classes(transform: str | None) -> tuple[type | None, type | None]:
             return RodValidator(self.test_loader, save_dir=self.save_dir, args=copy(self.args),
                                 _callbacks=self.callbacks)
 
+        def get_dataloader(self, dataset_path, batch_size=16, rank=0, mode="train"):
+            # Ultralytics gives the val loader twice the workers, and both loaders keep their workers alive;
+            # on Windows each worker commits ~2+ GB, so 6 + 12 workers ran out of commit (error 1455, #103).
+            if mode == "train":
+                return super().get_dataloader(dataset_path, batch_size, rank, mode)
+            workers = self.args.workers
+            self.args.workers = max(1, workers // 2)
+            try:
+                return super().get_dataloader(dataset_path, batch_size, rank, mode)
+            finally:
+                self.args.workers = workers
+
     return RodTrainer, RodValidator
 
 
