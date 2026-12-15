@@ -1,6 +1,6 @@
 """Train the HBD dark-region segmenter on the synthetic SBU-LOD dataset with ultralytics-hbd.
 
-    PYTHONPATH=D:/AIProject/ultralytics uv run python scripts/train_segmenter.py \\
+    PYTHONPATH=../ultralytics uv run python scripts/train_segmenter.py \\
         --data D:/datasets/SBU-LOD-seg/data.yaml
 
 The project's own ``ultralytics`` (PyPI) reads 16-bit images as 8 bits, so
@@ -33,7 +33,7 @@ import ultralytics
 import yaml
 
 from rmvaes.experiment import start_run
-from rmvaes.paths import WEIGHTS_DIR
+from rmvaes.paths import REPO_ROOT, WEIGHTS_DIR
 
 
 def parse_args() -> argparse.Namespace:
@@ -45,7 +45,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="用 ultralytics-hbd 在合成的 SBU-LOD 上訓練 HBD 暗區分割模型")
     parser.add_argument("--data", required=True, type=Path, help="scripts/make_segmentation_data.py 產生的 data.yaml")
     parser.add_argument("--model", default=str(WEIGHTS_DIR / "yolo26n-sem.pt"), help="起始權重")
-    parser.add_argument("--fork", default="D:/AIProject/ultralytics", type=Path, help="ultralytics-hbd 的 repo，必須已放在 PYTHONPATH 最前面")
+    parser.add_argument("--fork", default=REPO_ROOT.parent / "ultralytics", type=Path,
+                        help="ultralytics-hbd 的 repo（預設是 repo 旁邊的 ultralytics），必須已放在 PYTHONPATH 最前面")
     parser.add_argument("--name", default="segmenter-hbd", help="run 名稱")
     parser.add_argument("--epochs", type=int, default=120)
     parser.add_argument("--patience", type=int, default=15)

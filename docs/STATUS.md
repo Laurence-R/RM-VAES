@@ -9,7 +9,8 @@
 
 - **2026-12-13 停止所有 LOD 上的工作，改以 ROD 為主資料集從頭重建（#99，見決策紀錄）。** LOD 公開的 `RAW_dark` 不是原始 RAW。以下關於 LOD 的現況、已知問題與實驗數字都是舊結果，保留供參考，不再更新。
 - 重新開始（2026-12-05）：只用 LOD，演算法改成全程高位元（HBD）的新管線，實驗從頭重跑。架構與計畫在 FigJam 看板 <https://www.figma.com/board/LA2LjX1lUZiGlAh6XLU0Wt/RM-VAES-Design>。
-- 環境：RTX 5070 Laptop，CUDA 13（見決策紀錄）。
+- 環境：RTX 3080，CUDA 12.6（torch 2.14.1+cu126、`tensorrt-cu12` 10.16.1.11，見決策紀錄 2026-12-13）。RTX 5070 Laptop 只能用 CUDA 13 的輪子，改回 cu126 後在那台用不了 GPU。
+- RTX 3080（ROD 的開發與訓練機，2026-12-13 接手）：repo 在 `E:/RM-VAES`，ultralytics-hbd 在 `E:/ultralytics`，資料集根目錄 `E:/datasets`（ROD 在 `E:/datasets/ROD`）。驅動 560.94。新管線牆鐘 P50 13.8 ms、P99 14.6 ms（`scripts/benchmark.py`，LOD `RAW_dark`）。
 - LOD 清單已定案：`data/splits/lod.json`。
 - `RAW_dark` 是曝光比放大後再套 BT.709 曲線的影像，新管線第一步先還原成線性值（#38）。
 - LOD 是在感測器解析度（6720×4480）轉檔後，才用 `cv2.resize` 的雙線性縮成 1200×800（#41，由雜訊的 5 像素週期確認）。
@@ -447,6 +448,7 @@ mAP50-95 的交互作用：W×降噪 −0.002、W×保護 −0.002、降噪×保
 
 | 日期 | 決策 | 理由 |
 | --- | --- | --- |
+| 2026-12-13 | **PyTorch 與 TensorRT 改回 CUDA 12.6 的輪子**：torch 2.14.1+cu126、`tensorrt-cu12` 10.16.1.11，取代 2026-12-05 的 CUDA 13。ultralytics-hbd 放在 repo 旁邊（`--fork` 預設 `REPO_ROOT.parent / "ultralytics"`），repo 留在 `E:/RM-VAES`（#99） | ROD 的開發與訓練移到 RTX 3080（sm_86），驅動 560.94 只支援到 CUDA 12.6，cu130 的 torch 抓不到 GPU。使用者決定改環境配合這台，不升級驅動。代價是 RTX 5070 Laptop（sm_120）不能再用 GPU；要回到那台時，需要另外處理（cu130 輪子，或讓兩台用不同的鎖檔） |
 | 2026-12-13 | **停止所有 LOD 上的工作，改以 ROD 為主資料集，從頭重建研究**（#99）。舊的 LOD 數字、`data/splits/lod.json`、LOD 專用的模組（`encoding.py`、`unprocess.py`、`pairs.py`）與用 LOD 條件訓練的暗區分割模型都視為舊結果：程式先不刪，之後的實驗不再使用。#94–#96、#45、#46、#69 以「不做」關閉，#95 的 RAW_normal 偵測器訓練在第 36 個 epoch 手動中止（`runs/2026-12-13-detector-normal` 標為 failed，不 commit）。實驗紀錄、偵測器訓練與評估、mAP 指標、長訓練流程沿用；雜訊估計與 GAT 降噪要在 ROD 上重新驗證（#102） | LOD 公開的 `RAW_dark` 不是原始 RAW。官方 `raw2rawrgb/read_RAW.py`（yanghong7410/LODDataset）的處理是：扣黑階 → 乘上 EXIF 曝光比並截在 1 → rawpy `postprocess`（`user_wb=1`、AHD 去馬賽克、相機色彩矩陣轉 sRGB、BT.709 曲線、16-bit）→ 發布時縮成 1200×800，沒有保留相機參數。原始 CR2（`all_raw`）只放在百度網盤，被限速下載不到。研究主張是在 RAW 域做前處理，LOD 撐不起這個主張。使用者在另一台 RTX 3080 上有含原始 RAW 的 ROD（Xu et al., CVPR 2023，Sony IMX490 24-bit，車載日夜場景），而且車載夜間場景比 LOD 的室內物體更貼近夜間自駕 |
 | 2026-12-13 | **消融的研究方向在此結束**（#68、#66）：C1–C8 與 U 的結果記在實驗數字「消融的分析」。只有便宜估計降噪有可靠的效果；W 來源（分割模型、Otsu、W = 1）與物體保護的差別約 0.005，分不出來。依 2026-12-12 的規則 val mAP50-95 最高的是 C6（0.322），但前四名（C6、C2、U、C1）只差 0.008，視為並列，不改預設管線、不定最終架構。不再跑「W = 0 ＋ 降噪」、「W = 1 不保護」、多個 seed 或逐組合的延遲量測；#69、#70、#45、#46 待新方向決定後再看 | 使用者決定結束這個方向、另找新方向。結果已回答教授 2026-12-06 的三個問題：降噪有幫助；分割模型不比 Otsu 門檻好（W = 1 也一樣）；保護的效果隨其他因素改變、不穩定。「神經網路畫暗區權重」這個主張撐不起來 |
 | 2026-12-13 | **加一個對照組 U：W = 1（整張增強）＋ 便宜估計降噪 ＋ YOLO-seg 保護**（#91），取代 2026-12-07「不做 W = 1、W = 0」的範圍。`process_batch(weight_source="uniform")`、`make_detection_data.py --uniform`；訓練與評估和 C1–C8 相同。multi-level Otsu 等 U 的結果出來再決定 | C1–C8 中 val mAP50-95 最高的是 C6（Otsu ＋ 便宜估計 ＋ 保護，0.322），只比 C2（分割模型）高 0.001。Otsu 把約 69% 的畫面判成暗區（分割模型約 10%），保護挖掉物體後，C6 接近「物體以外整張做 CLAHE」，看不出 Otsu 的切割是否有貢獻。U 和 C6 只差在 W：U ≈ C6 表示切割沒有貢獻（multi-level Otsu 也不會改變這點），U 明顯較差表示切割有用，才值得試 multi-level Otsu。只多一個組合（約 2 小時），使用者同意 |
