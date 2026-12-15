@@ -1,0 +1,17 @@
+{
+  "name": "2026-12-13-rod-raw",
+  "experiment": "rod-raw",
+  "status": "finished",
+  "started_at": "2026-12-13T21:53:48+08:00",
+  "finished_at": "2026-12-13T21:54:23+08:00",
+  "duration_s": 34.3,
+  "argv": [
+    "scripts/check_rod_raw.py",
+    "--data-root",
+    "E:/datasets",
+    "--frames",
+    "60"
+  ],
+  "tags": {},
+  "error": null
+}

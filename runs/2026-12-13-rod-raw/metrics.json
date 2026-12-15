@@ -1,0 +1,78 @@
+{
+  "day": {
+    "overall": {
+      "frames": 60.0,
+      "frames_at_white_level": 25.0,
+      "frames_above_white_level": 0.0,
+      "zero_over_one": 3.929208141825345,
+      "green_ratio_min": 0.9938042131350682,
+      "green_ratio_max": 1.014171327309096,
+      "green_ratio_max_jump": 0.005679524603703134,
+      "green_ratio_top_level": 1163372.3467591635
+    },
+    "per_class": {
+      "R": {
+        "zero_share_median": 0.0,
+        "zero_share_max": 0.0478934686302682,
+        "lattice_step_250k": 114.99203887962358,
+        "lattice_frames": 42.0
+      },
+      "Gr": {
+        "zero_share_median": 0.0,
+        "zero_share_max": 0.04743699113984674,
+        "lattice_step_250k": 111.00192730254267,
+        "lattice_frames": 55.0
+      },
+      "Gb": {
+        "zero_share_median": 0.0,
+        "zero_share_max": 0.047300047892720305,
+        "lattice_step_250k": 110.97974301796191,
+        "lattice_frames": 56.0
+      },
+      "B": {
+        "zero_share_median": 0.0,
+        "zero_share_max": 0.1494065792624521,
+        "lattice_step_250k": 107.00238395227127,
+        "lattice_frames": 49.0
+      }
+    }
+  },
+  "night": {
+    "overall": {
+      "frames": 60.0,
+      "frames_at_white_level": 59.0,
+      "frames_above_white_level": 0.0,
+      "zero_over_one": 3.372869022051246,
+      "green_ratio_min": 1.0040705563093624,
+      "green_ratio_max": 1.0205278592375366,
+      "green_ratio_max_jump": 0.014299332161057388,
+      "green_ratio_top_level": 58168.61733795817
+    },
+    "per_class": {
+      "R": {
+        "zero_share_median": 1.1973180076628351e-05,
+        "zero_share_max": 0.03102475454980843,
+        "lattice_step_250k": 114.99271011440011,
+        "lattice_frames": 1.0
+      },
+      "Gr": {
+        "zero_share_median": 1.3095665708812261e-05,
+        "zero_share_max": 0.01717702346743295,
+        "lattice_step_250k": null,
+        "lattice_frames": 0.0
+      },
+      "Gb": {
+        "zero_share_median": 1.5714798850574712e-05,
+        "zero_share_max": 0.01679837164750958,
+        "lattice_step_250k": null,
+        "lattice_frames": 0.0
+      },
+      "B": {
+        "zero_share_median": 0.005056423611111111,
+        "zero_share_max": 0.08079202586206896,
+        "lattice_step_250k": null,
+        "lattice_frames": 0.0
+      }
+    }
+  }
+}
