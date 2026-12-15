@@ -1,4 +1,4 @@
-"""Read every LOD image once: SHA-256 plus a small thumbnail.
+"""Read every LOD image and ROD RAW frame once: SHA-256 plus a small thumbnail.
 
 The cache feeds scene grouping and the dataset list. It is safe to stop and
 run again; finished files are skipped.
@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 from rmvaes.datasets.layout import IMAGE_SETS
+from rmvaes.datasets.rod import decode_mosaic
 from rmvaes.datasets.scenes import block_mean
 from rmvaes.paths import REPO_ROOT
 
@@ -34,7 +35,7 @@ def parse_args() -> argparse.Namespace:
         args: Parsed arguments.
     """
     parser = argparse.ArgumentParser(description="建立資料集索引：每個檔案的 SHA-256 與縮圖")
-    parser.add_argument("--data-root", required=True, help="含 LOD/ 的資料夾")
+    parser.add_argument("--data-root", required=True, help="含 ROD/、LOD/ 的資料夾")
     parser.add_argument("--sets", nargs="*", default=list(IMAGE_SETS), choices=list(IMAGE_SETS))
     return parser.parse_args()
 
@@ -56,7 +57,7 @@ def thumbnail_of(data: bytes, kind: str) -> np.ndarray:
 
     Args:
         data: File content.
-        kind: ``image``; the only decoder.
+        kind: ``image`` (any format OpenCV reads) or ``rod-raw`` (ROD 24-bit mosaic).
 
     Returns:
         thumbnail: Float32 grayscale thumbnail.
@@ -64,6 +65,8 @@ def thumbnail_of(data: bytes, kind: str) -> np.ndarray:
     Raises:
         ValueError: The file cannot be decoded or has the wrong size.
     """
+    if kind == "rod-raw":
+        return block_mean(decode_mosaic(data))
     if kind != "image":
         raise ValueError(f"未知的解碼方式：{kind}")
     image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)

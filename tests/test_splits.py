@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -143,3 +144,32 @@ def test_committed_lod_list_follows_its_rules():
             stems = {path.rsplit("/", 1)[1].split(".")[0] for path in entry["files"]}
             assert stems == {entry["id"]} and len(entry["files"]) == 3
     assert all(len(ids) == 10 for ids in groups.values())
+
+
+
+def test_committed_rod_list_follows_its_rules():
+    document = lists.load(SPLITS_DIR / "rod.json")
+    assert document["rules"]["tune_split"] == "val"
+    numbers: dict[tuple[str, str], list[int]] = {}
+    for name, entries in document["splits"].items():
+        for entry in entries:
+            condition, value = entry["id"].split("-")
+            assert entry["condition"] == condition
+            numbers.setdefault((name, condition), []).append(int(value))
+            label, raw = sorted(entry["files"])
+            # The official Valid set is the test set; train and val come from official Train.
+            source = "01Valid" if name == "test" else "00Train"
+            assert label.startswith(f"ROD/{source}-anno/") and raw.startswith(f"ROD/{source}-raws/")
+            assert Path(label).stem == Path(raw).stem == entry["id"]
+    sizes = {name: len(entries) for name, entries in document["splits"].items()}
+    assert sizes == {"train": 14010, "val": 1579, "test": 4000}
+    excluded = [frame for frames in document["excluded"].values() for frame in frames]
+    assert sum(sizes.values()) + len(excluded) == 16089 + 4000
+    for condition in ("day", "night"):
+        train = np.array(sorted(numbers["train", condition]))
+        val = np.array(sorted(numbers["val", condition]))
+        test = np.array(sorted(numbers["test", condition]))
+        assert len(test) == 2000
+        # val holds the highest official Train numbers; train stays more than the guard away from val and test.
+        assert train.max() < val.min()
+        assert np.abs(train[:, None] - np.concatenate([val, test])[None, :]).min() > 100
