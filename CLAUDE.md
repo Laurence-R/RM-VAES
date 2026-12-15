@@ -4,7 +4,9 @@
 
 ## 專案一句話
 
-RM-VAES 是夜間自駕的影像前處理：神經網路只畫暗區權重，像素由降噪、CLAHE 這些可解釋的算子修改，目標是讓下游 YOLO 偵測得更好。IMP2026 論文的版本是 HDR → 8-bit LDR（CLAHE、高斯融合、Reinhard，RTX 3080 上約 12 ms）；目前的程式是全程高位元的新管線（#43）：RAW_dark → 降噪 → {高位元 CLAHE、暗區分割} → 雙線性權重融合 → 16-bit，給高位元偵測器。目前在研究階段：**2026-12-13 起改以 ROD（Sony IMX490 24-bit 車載日夜場景的原始 RAW）為主資料集，從頭重建（#99）**。LOD 公開的 `RAW_dark` 不是原始 RAW（已去馬賽克、乘曝光比、套 BT.709、縮小，沒有相機參數），以下關於 LOD 的程式與說明都是舊結果，保留參考、不再用於新實驗。計畫見 `docs/STATUS.md`。
+RM-VAES 是夜間自駕的影像前處理：神經網路只預測可解釋算子的參數，像素由降噪、色調曲線這些算子修改，目標是讓下游 YOLO 偵測得更好。**2026-12-13 起改以 ROD（Sony IMX490 24-bit 車載日夜場景的原始 RAW）為主資料集，從頭重建（#99）。** ROD 上的管線（決策紀錄 2026-12-14、12-15）：Bayer 四通道（線性、FP32）→ GAT（實測的雜訊參數）→ guided filter（網路預測 ε 圖）→ 無偏反 GAT → 每個 2×2 格平均成一個 RGB 像素（`half_rgb`，1440×928）→ 參數化色調曲線（網路預測參數圖）→ YOLO，整條端到端聯合訓練，目標即時；沒有暗區分割，也不用 CLAHE。實作在 #103、#108–#110。
+
+舊結果，保留參考、不再用於新實驗：IMP2026 論文的版本是 HDR → 8-bit LDR（CLAHE、高斯融合、Reinhard，RTX 3080 上約 12 ms）；LOD 上的全程高位元管線（#43）是 RAW_dark → 降噪 → {高位元 CLAHE、暗區分割} → 雙線性權重融合 → 16-bit，現在 `rmvaes/pipeline.py` 的程式就是它。LOD 公開的 `RAW_dark` 不是原始 RAW（已去馬賽克、乘曝光比、套 BT.709、縮小，沒有相機參數），以下關於 LOD 的程式與說明都是舊結果。計畫見 `docs/STATUS.md`。
 
 ## 文件只有三份
 
@@ -47,7 +49,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
 | `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py`、`show_stages.py`、`check_otsu_lod.py`、`check_rod_raw.py`、`measure_rod_noise.py`、`make_detection_data.py`、`train_detector.py`、`eval_detector.py` |
 
-管線實作上要知道的事：
+管線實作上要知道的事（stream、engine、分割與保護的部分是 LOD 的舊管線 #43；ROD 的新管線在 #108–#110 實作）：
 
 - 還原線性、雜訊估計、降噪在呼叫端的 stream 上；之後分兩條 stream：分割分支（編碼 → float letterbox → TensorRT → 雙線性還原 → softmax）用私有 `MemPool`，CLAHE 分支用另一條；給了 `protector` 時，第三條 stream（也有私有 `MemPool`）等分割分支編碼完成，跑物體保護。各支都不做 host 同步，所以都從主執行緒排入，不需要 worker 執行緒；共用 pool 會讓 stream 互相等待。TensorRT 的 enqueue 在 Windows 上會占住 CPU（保護 engine 約 3 ms），所以保護分支幾乎不和其他分支重疊（STATUS 已知問題 11）。雜訊估計每批要一次 host 同步，直線擬合在 CPU 上（便宜估計每張約 6 ms）；每張估雜訊時牆鐘約 15 ms，重用 `noise=` 時約 8 ms，`denoise=False` 約 5 ms。`_process_batch_sequential` 是單 stream 的數值參考實作。
 - 分割 engine 由 `scripts/export_engine.py [--weights <pt>]` 產生在 `.pt` 旁邊（dynamic、FP16），**輸出 logits**，先還原再 argmax / softmax，才和 `YOLO.predict()` 一致。engine 綁定編譯它的 GPU；regression 與 GPU 測試要三個 engine（HBD、舊模型，以及 `export_engine.py --protector` 產生的物體保護 engine）。
