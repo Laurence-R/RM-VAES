@@ -1,0 +1,22 @@
+{
+  "data-train": {
+    "overall": {
+      "images": 14010.0,
+      "day": 3458.0,
+      "night": 10552.0,
+      "boxes": 142921.0,
+      "boxes_dropped": 0.0
+    },
+    "per_class": {}
+  },
+  "data-val": {
+    "overall": {
+      "images": 1579.0,
+      "day": 395.0,
+      "night": 1184.0,
+      "boxes": 16895.0,
+      "boxes_dropped": 0.0
+    },
+    "per_class": {}
+  }
+}
