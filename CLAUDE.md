@@ -4,7 +4,9 @@
 
 ## 專案一句話
 
-RM-VAES 是夜間自駕的影像前處理：神經網路只畫暗區權重，像素由降噪、CLAHE 這些可解釋的算子修改，目標是讓下游 YOLO 偵測得更好。IMP2026 論文的版本是 HDR → 8-bit LDR（CLAHE、高斯融合、Reinhard，RTX 3080 上約 12 ms）；目前的程式是全程高位元的新管線（#43）：RAW_dark → 降噪 → {高位元 CLAHE、暗區分割} → 雙線性權重融合 → 16-bit，給高位元偵測器。目前在研究階段：**2026-12-13 起改以 ROD（Sony IMX490 24-bit 車載日夜場景的原始 RAW）為主資料集，從頭重建（#99）**。LOD 公開的 `RAW_dark` 不是原始 RAW（已去馬賽克、乘曝光比、套 BT.709、縮小，沒有相機參數），以下關於 LOD 的程式與說明都是舊結果，保留參考、不再用於新實驗。計畫見 `docs/STATUS.md`。
+RM-VAES 是夜間自駕的影像前處理：神經網路只預測可解釋算子的參數，像素由降噪、色調曲線這些算子修改，目標是讓下游 YOLO 偵測得更好。**2026-12-13 起改以 ROD（Sony IMX490 24-bit 車載日夜場景的原始 RAW）為主資料集，從頭重建（#99）。** ROD 上的管線（決策紀錄 2026-12-14、12-15）：Bayer 四通道（線性、FP32）→ GAT（實測的雜訊參數）→ guided filter（網路預測 ε 圖）→ 無偏反 GAT → 每個 2×2 格平均成一個 RGB 像素（`half_rgb`，1440×928）→ 參數化色調曲線（網路預測參數圖）→ YOLO，整條端到端聯合訓練，目標即時；沒有暗區分割，也不用 CLAHE。實作在 #103、#108–#110。
+
+舊結果，保留參考、不再用於新實驗：IMP2026 論文的版本是 HDR → 8-bit LDR（CLAHE、高斯融合、Reinhard，RTX 3080 上約 12 ms）；LOD 上的全程高位元管線（#43）是 RAW_dark → 降噪 → {高位元 CLAHE、暗區分割} → 雙線性權重融合 → 16-bit，現在 `rmvaes/pipeline.py` 的程式就是它。LOD 公開的 `RAW_dark` 不是原始 RAW（已去馬賽克、乘曝光比、套 BT.709、縮小，沒有相機參數），以下關於 LOD 的程式與說明都是舊結果。計畫見 `docs/STATUS.md`。
 
 ## 文件只有三份
 
@@ -45,9 +47,9 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/methods.py` | 共用 RM-VAES 算子的對照方法：`linear`、`reinhard`、`clahe`、`l-r`（`imp2026_lr`，IMP2026 的管線，要用 `paths.LEGACY_SEGMENTER_WEIGHTS`） |
 | `rmvaes/baselines/` | 外部對照方法，目前有 `sci_pp.py`（SCI++）；ZeroDCE++ 待加入 |
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
-| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py`、`show_stages.py`、`check_otsu_lod.py`、`check_rod_raw.py`、`make_detection_data.py`、`train_detector.py`、`eval_detector.py` |
+| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py`、`show_stages.py`、`check_otsu_lod.py`、`check_rod_raw.py`、`measure_rod_noise.py`、`make_detection_data.py`、`train_detector.py`、`eval_detector.py` |
 
-管線實作上要知道的事：
+管線實作上要知道的事（stream、engine、分割與保護的部分是 LOD 的舊管線 #43；ROD 的新管線在 #108–#110 實作）：
 
 - 還原線性、雜訊估計、降噪在呼叫端的 stream 上；之後分兩條 stream：分割分支（編碼 → float letterbox → TensorRT → 雙線性還原 → softmax）用私有 `MemPool`，CLAHE 分支用另一條；給了 `protector` 時，第三條 stream（也有私有 `MemPool`）等分割分支編碼完成，跑物體保護。各支都不做 host 同步，所以都從主執行緒排入，不需要 worker 執行緒；共用 pool 會讓 stream 互相等待。TensorRT 的 enqueue 在 Windows 上會占住 CPU（保護 engine 約 3 ms），所以保護分支幾乎不和其他分支重疊（STATUS 已知問題 11）。雜訊估計每批要一次 host 同步，直線擬合在 CPU 上（便宜估計每張約 6 ms）；每張估雜訊時牆鐘約 15 ms，重用 `noise=` 時約 8 ms，`denoise=False` 約 5 ms。`_process_batch_sequential` 是單 stream 的數值參考實作。
 - 分割 engine 由 `scripts/export_engine.py [--weights <pt>]` 產生在 `.pt` 旁邊（dynamic、FP16），**輸出 logits**，先還原再 argmax / softmax，才和 `YOLO.predict()` 一致。engine 綁定編譯它的 GPU；regression 與 GPU 測試要三個 engine（HBD、舊模型，以及 `export_engine.py --protector` 產生的物體保護 engine）。
@@ -55,7 +57,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 - **HBD 分割模型要 float 輸入。** 舊的 `_letterbox_one` 先轉 uint8，只給舊模型用；HBD 模型走 `letterbox_gpu`。
 - **IMP2026 版本對輸入曝光敏感。** 8-bit CLAHE（256 格直方圖）與遮罩分支（先 min-max）的結果取決於輸入在 `[0, 1]` 裡怎麼分布；輸入太暗時 CLAHE 輸出會變成常數。LOD 的 16-bit RAW 除以 65535 分布得夠開。
 - **ROD 的相鄰編號是同一段影片的連續取樣**（#100）。切分、抽樣、bootstrap 都以連續編號的區塊為單位，不能逐張隨機；`data/splits/rod.json` 的 `group` 是 100 個編號一組。官方 Train 的標註是 LabelMe JSON，Valid 是 `class x1 y1 x2 y2` 的 txt，`rmvaes.datasets.rod.read_boxes` 兩種都讀。
-- **ROD 的 RAW 已扣黑階、截在 0，是線性的 RGGB**（#101）。白階依拍攝條件（`rod.WHITE_LEVEL`，日 15,965,461、夜 15,990,553），不是 2^24 − 1；沒有白平衡與色彩矩陣。IMX490 線性合成幾次擷取，量化間距與雜訊在約 3,500、約 250k、約 500k 以上分段變大，雜訊模型要分段（STATUS 已知問題 12–15）。
+- **ROD 的 RAW 已扣黑階、截在 0，是線性的 RGGB**（#101）。白階依拍攝條件（`rod.WHITE_LEVEL`，日 15,965,461、夜 15,990,553），不是 2^24 − 1；沒有白平衡與色彩矩陣。IMX490 線性合成幾次擷取：夜間 Bayer 域 `var ≈ 4.9·x`（DN），2×2 格最亮的像素 ≥ 約 2,500 時約加倍（夜間約 2–6% 的格）；同一通道的雜訊有約 3×3 的空間相關（+0.15）。現有的雜訊估計在 ROD 上高估 `a` 約 1.5 倍（STATUS 已知問題 12–16）。
 - **LOD 的 `RAW_dark` 不是線性的。** 官方轉檔乘了每張不同的曝光比，再套 LibRaw 預設的 BT.709 曲線。雜訊模型、降噪、CLAHE 與逆向 ISP 都要先用 `rmvaes.encoding.decode()` 還原成線性值；IMP2026 版本（`l-r`）直接把編碼值當線性用。
 - **LOD 是在感測器解析度（6720×4480）轉檔後，才用 `cv2.resize` 的雙線性縮成 1200×800。** 雜訊與截在 0 都發生在縮小前；模擬 LOD 雜訊時要照這個順序（`rmvaes.unprocess.sensor_noise`）。
 - **長時間的訓練（偵測器每個約 2 小時）照這個做法**（#71）：
