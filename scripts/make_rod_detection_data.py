@@ -16,7 +16,7 @@ Only ``train`` and ``val`` by default: every choice is made on ``val``, and
 has ``images/<split>/<id>.png``, ``labels/<split>/<id>.txt``, image lists
 ``<split>-day.txt`` / ``<split>-night.txt``, and three dataset files:
 ``data.yaml`` (val on all frames), ``data-day.yaml`` and ``data-night.yaml``
-(val on one condition, same train).
+(val on one condition, same train; only for a condition val has frames of).
 """
 
 from __future__ import annotations
@@ -117,6 +117,7 @@ def main() -> None:
     name = args.name or f"detection-data-{args.out.name}"
     with start_run(name=name, experiment="detection-data", config=cfg, runs_dir=args.runs_dir,
                    files={"split": split_list}) as run, Pool(args.processes) as pool:
+        counts: dict[str, dict[str, int]] = {}
         for split in args.splits:
             entries = splits[split][: args.limit]
             (args.out / "images" / split).mkdir(parents=True, exist_ok=True)
@@ -136,6 +137,7 @@ def main() -> None:
                 print(f"{split}：{done} / {len(jobs)}", end="\r")
             for condition, paths in lists.items():
                 (args.out / f"{split}-{condition}.txt").write_text("".join(p + "\n" for p in paths), encoding="utf-8")
+            counts[split] = {condition: len(paths) for condition, paths in lists.items()}
             run.log_metrics(f"data-{split}", overall={
                 "images": len(jobs), "day": len(lists["day"]), "night": len(lists["night"]),
                 "boxes": written, "boxes_dropped": read - written})
@@ -145,7 +147,8 @@ def main() -> None:
         variants = {"data.yaml": {s: f"images/{s}" for s in args.splits}}
         if "train" in args.splits and "val" in args.splits:
             for condition in ("day", "night"):
-                variants[f"data-{condition}.yaml"] = {"train": "images/train", "val": f"val-{condition}.txt"}
+                if counts["val"][condition]:
+                    variants[f"data-{condition}.yaml"] = {"train": "images/train", "val": f"val-{condition}.txt"}
         for file_name, split_paths in variants.items():
             with open(args.out / file_name, "w", encoding="utf-8") as handle:
                 yaml.safe_dump({"path": base["path"], **split_paths, "names": base["names"]}, handle,

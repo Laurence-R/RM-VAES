@@ -19,6 +19,13 @@ whether the ablation's short trainings rank combinations like full ones.
 
 One DataLoader worker by default; see ``scripts/train_segmenter.py`` for the
 Windows commit limit behind it.
+
+ROD (#103): ``--input linear`` or ``--input log`` trains on a dataset from
+``scripts/make_rod_detection_data.py`` (square-root coded 16-bit PNG). The
+trainer and validator decode it on the GPU and apply the fixed transform of
+:func:`rmvaes.detector_input.detector_input`; the run logs ``val`` and, when
+the dataset has ``data-day.yaml`` / ``data-night.yaml``, ``val-day`` and
+``val-night``.
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ from pathlib import Path
 import ultralytics
 import yaml
 
+from rmvaes.detector_input import TRANSFORMS
 from rmvaes.experiment import start_run
 from rmvaes.experiment.run import RUNS_DIR
 from rmvaes.paths import REPO_ROOT
@@ -55,6 +63,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--workers", type=int, default=1, help="DataLoader 的行程數；Windows 上每個約占 2 GB 認可記憶體")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--screen-epoch", type=int, default=30, help="另外記下這個 epoch 的 val mAP（消融的短訓練）")
+    parser.add_argument("--input", choices=TRANSFORMS, default=None,
+                        help="ROD 資料（平方根編碼的 16-bit PNG）在 GPU 上轉成偵測器輸入的方式；LOD 資料不用給")
+    parser.add_argument("--time-only", action="store_true",
+                        help="只訓練不評估、不寫指標（量訓練時間用，搭配小的 --epochs）")
     parser.add_argument("--runs-dir", default=RUNS_DIR, type=Path, help="run 資料夾的上層（試跑時可指到暫存資料夾）")
     return parser.parse_args()
 
@@ -82,6 +94,63 @@ def fork_state(fork: Path) -> dict[str, str | bool]:
 
     return {"version": ultralytics.__version__, "path": str(fork), "commit": git("rev-parse", "HEAD"),
             "dirty": bool(git("status", "--porcelain", "--untracked-files=no"))}
+
+
+def input_classes(transform: str | None) -> tuple[type | None, type | None]:
+    """Trainer and validator that turn ROD PNG codes into the detector input on the GPU.
+
+    Args:
+        transform: One of :data:`rmvaes.detector_input.TRANSFORMS`, or ``None`` for LOD data.
+
+    Returns:
+        classes: ``(trainer, validator)``, or ``(None, None)`` to keep Ultralytics' own.
+    """
+    if transform is None:
+        return None, None
+    from copy import copy
+
+    from ultralytics.models.yolo.detect import DetectionTrainer, DetectionValidator
+
+    from rmvaes.detector_input import detector_input
+
+    class RodValidator(DetectionValidator):
+        """Validator applying the fixed ROD input transform after Ultralytics' preprocessing."""
+
+        def preprocess(self, batch: dict) -> dict:
+            batch = super().preprocess(batch)
+            batch["img"] = detector_input(batch["img"], transform)
+            return batch
+
+    class RodTrainer(DetectionTrainer):
+        """Trainer applying the fixed ROD input transform after Ultralytics' preprocessing."""
+
+        def preprocess_batch(self, batch: dict) -> dict:
+            batch = super().preprocess_batch(batch)
+            batch["img"] = detector_input(batch["img"], transform)
+            return batch
+
+        def get_validator(self):
+            return RodValidator(self.test_loader, save_dir=self.save_dir, args=copy(self.args),
+                                _callbacks=self.callbacks)
+
+    return RodTrainer, RodValidator
+
+
+def subset_yamls(data: Path) -> dict[str, Path]:
+    """Dataset files to validate on: all frames, then each condition if the dataset has one.
+
+    Args:
+        data: ``data.yaml`` of the dataset.
+
+    Returns:
+        files: ``{"val": data, "val-day": ..., "val-night": ...}``, conditions only where the file exists.
+    """
+    files = {"val": data}
+    for condition in ("day", "night"):
+        path = data.with_name(f"data-{condition}.yaml")
+        if path.is_file():
+            files[f"val-{condition}"] = path
+    return files
 
 
 def epoch_scores(results_csv: Path, epoch: int) -> dict[str, float] | None:
@@ -120,35 +189,42 @@ def main() -> None:
         "hsv_h": 0.0, "hsv_s": 0.0, "hsv_v": 0.0, "degrees": 5.0, "flipud": 0.0, "fliplr": 0.5,
         "mosaic": 1.0, "scale": 0.5, "translate": 0.1,
     }
-    cfg = {"model": args.model, "ultralytics": fork, "train": train_args, "data": data, "screen_epoch": args.screen_epoch}
+    if args.time_only:
+        train_args["val"] = False
+    trainer, validator = input_classes(args.input)
+    cfg = {"model": args.model, "ultralytics": fork, "train": train_args, "data": data, "screen_epoch": args.screen_epoch,
+           "input": args.input, "time_only": args.time_only}
     files = {"data": args.data}
     if Path(args.model).is_file():
         files["init_weights"] = Path(args.model)
     with start_run(name=args.name, experiment="detector", config=cfg, runs_dir=args.runs_dir, files=files) as run:
         model = YOLO(args.model)
-        model.train(**train_args, project=str(run.path), name="train", exist_ok=True, plots=True)
+        model.train(trainer=trainer, **train_args, project=str(run.path), name="train", exist_ok=True, plots=True)
         train_dir = run.path / "train"
+        if args.time_only:
+            print(f"只量時間；每個 epoch 的時間在 {train_dir / 'results.csv'}")
+            return
         screen = epoch_scores(train_dir / "results.csv", args.screen_epoch)
         if screen is not None:
             run.log_metrics(f"val-epoch{args.screen_epoch}", overall=screen)
         best = train_dir / "weights" / "best.pt"
-        metrics = YOLO(str(best)).val(data=str(args.data), split="val", imgsz=args.imgsz, batch=args.batch,
-                                      workers=args.workers, project=str(run.path), name="eval-val", exist_ok=True,
-                                      plots=True)
-        box = metrics.box
-        overall = {"map50": float(box.map50), "map50_95": float(box.map), "precision": float(box.mp),
-                   "recall": float(box.mr), "f1": float(2 * box.mp * box.mr / max(box.mp + box.mr, 1e-9))}
-        per_class = {
-            data["names"][int(c)]: {"ap50": float(box.ap50[i]), "ap50_95": float(box.ap[i])}
-            for i, c in enumerate(box.ap_class_index)
-        }
-        run.log_metrics("val", overall=overall, per_class=per_class)
-        print(f"val：mAP50 {overall['map50']:.4f}，mAP50-95 {overall['map50_95']:.4f}，"
-              f"P {overall['precision']:.4f}，R {overall['recall']:.4f}")
+        for split, data_file in subset_yamls(args.data).items():
+            metrics = YOLO(str(best)).val(validator=validator, data=str(data_file), split="val", imgsz=args.imgsz,
+                                          batch=args.batch, workers=args.workers, project=str(run.path),
+                                          name=f"eval-{split}", exist_ok=True, plots=True)
+            box = metrics.box
+            overall = {"map50": float(box.map50), "map50_95": float(box.map), "precision": float(box.mp),
+                       "recall": float(box.mr), "f1": float(2 * box.mp * box.mr / max(box.mp + box.mr, 1e-9))}
+            per_class = {
+                data["names"][int(c)]: {"ap50": float(box.ap50[i]), "ap50_95": float(box.ap[i])}
+                for i, c in enumerate(box.ap_class_index)
+            }
+            run.log_metrics(split, overall=overall, per_class=per_class)
+            print(f"{split}：mAP50 {overall['map50']:.4f}，mAP50-95 {overall['map50_95']:.4f}，"
+                  f"P {overall['precision']:.4f}，R {overall['recall']:.4f}")
         if screen is not None:
             print(f"第 {args.screen_epoch} 個 epoch：mAP50 {screen['map50']:.4f}，mAP50-95 {screen['map50_95']:.4f}")
         print(f"權重在 {best}")
-
 
 if __name__ == "__main__":
     main()

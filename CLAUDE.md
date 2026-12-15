@@ -34,6 +34,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/protector.py` | 物體保護（#57）：COCO 預訓練 YOLO26n-seg 的 end2end engine，`detect_objects` 把信心 > `PROTECT_CONF` 的實例遮罩合成軟遮罩 M（`object_logits`），融合用 `W' = W × (1 − M)` |
 | `rmvaes/threshold.py` | Otsu 暗區權重（#58）：降噪後編碼亮度的逐張 Otsu 門檻，在分割模型的尺寸上判斷再雙線性放大，形狀同 `extract_dark_weights` |
 | `rmvaes/tonemap.py` | Linear 與 Reinhard，只有 IMP2026 版本與對照方法用 |
+| `rmvaes/detector_input.py` | ROD 偵測器的輸入（#103）：`half_rgb_dn`（每個 2×2 格一個 RGB 像素，DN）、`encode_sqrt`（16-bit PNG 存 `round(16·√DN)`，誤差約雜訊的 1.6%）、`detector_input`（GPU 上解碼成線性值，再做基準的固定轉換 `linear` 或 `log`；解碼要用 FP32） |
 | `rmvaes/encoding.py` | LOD `RAW_dark` 的 LibRaw 色調曲線（`decode()` 還原成線性值） |
 | `rmvaes/noise.py` | 單張影像的 Poisson-Gaussian 雜訊估計（純函式，逐通道 `(a, b)`；numpy 參考實作；`statistic="mad"`、`stride` 是管線便宜估計的參考） |
 | `rmvaes/noise_gpu.py` | 批次 torch 版：`estimate_noise_fast`（管線用：隔點取樣、每組 MAD，整批一次同步）與 `estimate_noise_batch`（完整估計，對照用）；都和 numpy 版相同到四捨五入，`tests/test_noise_gpu.py` 對照 |
@@ -47,7 +48,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/methods.py` | 共用 RM-VAES 算子的對照方法：`linear`、`reinhard`、`clahe`、`l-r`（`imp2026_lr`，IMP2026 的管線，要用 `paths.LEGACY_SEGMENTER_WEIGHTS`） |
 | `rmvaes/baselines/` | 外部對照方法，目前有 `sci_pp.py`（SCI++）；ZeroDCE++ 待加入 |
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
-| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py`、`show_stages.py`、`check_otsu_lod.py`、`check_rod_raw.py`、`measure_rod_noise.py`、`make_detection_data.py`、`train_detector.py`、`eval_detector.py` |
+| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py`、`show_stages.py`、`check_otsu_lod.py`、`check_rod_raw.py`、`measure_rod_noise.py`、`make_detection_data.py`、`make_rod_detection_data.py`、`train_detector.py`（ROD 資料加 `--input linear|log`）、`eval_detector.py` |
 
 管線實作上要知道的事（stream、engine、分割與保護的部分是 LOD 的舊管線 #43；ROD 的新管線在 #108–#110 實作）：
 
@@ -61,7 +62,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 - **LOD 的 `RAW_dark` 不是線性的。** 官方轉檔乘了每張不同的曝光比，再套 LibRaw 預設的 BT.709 曲線。雜訊模型、降噪、CLAHE 與逆向 ISP 都要先用 `rmvaes.encoding.decode()` 還原成線性值；IMP2026 版本（`l-r`）直接把編碼值當線性用。
 - **LOD 是在感測器解析度（6720×4480）轉檔後，才用 `cv2.resize` 的雙線性縮成 1200×800。** 雜訊與截在 0 都發生在縮小前；模擬 LOD 雜訊時要照這個順序（`rmvaes.unprocess.sensor_noise`）。
 - **長時間的訓練（偵測器每個約 2 小時）照這個做法**（#71）：
-  - 在獨立的 git worktree 裡跑（`git worktree add ../RM-VAES-train <分支>`），用主目錄的 `.venv/Scripts/python.exe`，`PYTHONPATH=<fork>;<worktree>`（`<fork>` 見「換一台機器」）。Windows 的 DataLoader worker 會重新 import 訓練腳本，在同一個目錄切分支會讓訓練失敗。
+  - 在獨立的 git worktree 裡跑（`git worktree add ../RM-VAES-train <分支>`），用主目錄的 `.venv/Scripts/python.exe`，`PYTHONPATH=<fork>;<worktree>`（`<fork>` 見「換一台機器」）。設 `YOLO_OFFLINE=1`：ultralytics 一載入就查 DNS 確認連線，RTX 3080 這台要等約 37 秒才失敗，訓練看起來像卡住（2026-12-15）。Windows 的 DataLoader worker 會重新 import 訓練腳本，在同一個目錄切分支會讓訓練失敗。
   - `--runs-dir` 指向**主目錄的 `runs/`**，run 與權重只放這一個地方。`git worktree remove` 會刪掉 worktree 裡被 git 忽略的檔案（2026-12-07 的 C1 權重就是這樣遺失），移除前先 `git status --ignored` 確認裡面沒有要留的東西。
   - log 寫到主目錄的 `runs/<run 名稱>.log`（`runs/` 底下的檔案被忽略），不要寫在 worktree 裡，否則 run 會被標成 dirty。
   - 用 Windows 工作排程器執行，不要掛在 Claude Code 的背景工作底下（工作階段結束時會被終止）。排程會開一個 Windows Terminal 視窗，不要關；筆電要接電源、不要睡眠。
