@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from rmvaes.detector_input import CODE_MAX, SQRT_SCALE
-from rmvaes.preprocess import ParamPredictor, RodPreprocessor, half_rgb
+from rmvaes.preprocess import DetectorResize, ParamPredictor, RodPreprocessor, detector_size, fit_detector, half_rgb
 from rmvaes.raw_denoise import relative_guided_filter
 from rmvaes.tone_curve import log_encode
 
@@ -108,3 +108,32 @@ def test_checkpointing_gives_the_same_output_and_gradients():
     (out_a, grad_a), (out_b, grad_b) = grads
     assert torch.equal(out_a, out_b)
     assert all(torch.allclose(a, b, rtol=1e-5, atol=1e-7) for a, b in zip(grad_a, grad_b, strict=True))
+
+
+def test_detector_size_rounds_the_content_and_pads_to_the_stride():
+    assert detector_size(1440, 1440, 2 / 3) == (960, 960, 960, 960)
+    assert detector_size(928, 1440, 2 / 3) == (619, 960, 640, 960)
+    assert detector_size(960, 1472, 2 / 3) == (640, 981, 640, 992)
+    with pytest.raises(ValueError):
+        detector_size(928, 1440, 1.5)
+
+
+def test_fit_detector_keeps_the_origin_and_pads_with_zeros():
+    image = torch.zeros(1, 3, 928, 1440)
+    image[:, :, 300:330, 600:660] = 1.0  # a 60 x 30 box at (600, 300)
+    out = fit_detector(image, 2 / 3)
+    assert out.shape == (1, 3, 640, 960)
+    assert out[:, :, 619:].abs().max() == 0
+    ys, xs = torch.nonzero(out[0, 0] > 0.5, as_tuple=True)
+    assert abs(xs.min().item() - 400) <= 1 and abs(xs.max().item() + 1 - 440) <= 1
+    assert abs(ys.min().item() - 200) <= 1 and abs(ys.max().item() + 1 - 220) <= 1
+    assert fit_detector(image, 1.0) is image
+
+
+def test_scaled_preprocessor_shrinks_the_tone_mapped_frame():
+    x = _codes(shape=(2, 4, 96, 144))
+    full = RodPreprocessor(predict=True)(x)
+    small = RodPreprocessor(predict=True, scale=2 / 3)(x)
+    assert small.shape == (2, 3, 64, 96)
+    assert torch.allclose(small, fit_detector(full, 2 / 3), atol=1e-6)
+    assert DetectorResize(2 / 3)(full).shape == (2, 3, 64, 96)

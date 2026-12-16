@@ -36,6 +36,13 @@ three channels, the model's input stays four. Borders of mosaic, affine and
 letterbox are filled with 0 (``pad_value``, #119) unless ``--pad-value`` says
 otherwise: the default 114 gray is about 3.35M DN in this coding.
 
+``--detector-size 960`` (#125) keeps loading and preprocessing at ``--imgsz``
+and shrinks only the detector's input, inside the model after the
+preprocessing (:func:`rmvaes.preprocess.fit_detector`): the noise stays as
+recorded and the four runs see the same scaling. The validator maps the boxes
+back to the loaded image. Lowering ``--imgsz`` instead would resample the Bayer
+planes while loading.
+
 ``--aug noise-safe`` drops scale, translation and rotation so that training
 images keep the sensor noise unchanged (see :data:`AUGMENTATIONS`); the default
 ``geometric`` is the recipe above.
@@ -98,6 +105,8 @@ def parse_args() -> argparse.Namespace:
                         help="ROD 資料（平方根編碼的 16-bit PNG）在 GPU 上轉成偵測器輸入的方式；LOD 資料不用給")
     parser.add_argument("--pre", choices=PRE_MODES, default=None,
                         help="ROD 四通道資料的可學前處理：fixed（只學全域參數）或 predict（加參數預測網路）")
+    parser.add_argument("--detector-size", type=int, default=None,
+                        help="偵測器輸入的長邊；比 --imgsz 小時在前處理之後縮小（#125），讀資料與前處理仍用 --imgsz")
     parser.add_argument("--aug", choices=AUGMENTATIONS, default="geometric",
                         help="幾何增強：geometric（#103 的設定，會重新取樣、改變雜訊）或 noise-safe（只有整數位移，雜訊不變）")
     parser.add_argument("--pad-value", type=int, default=None,
@@ -148,40 +157,60 @@ def check_pre_support() -> None:
         raise RuntimeError("這個 ultralytics 沒有 model.pre 的 hook（#118）或 pad_value（#119），請更新 fork")
 
 
-def input_classes(transform: str | None, pre: str | None = None) -> tuple[type | None, type | None]:
+def input_classes(transform: str | None, pre: str | None = None,
+                  scale: float = 1.0) -> tuple[type | None, type | None]:
     """Trainer and validator that turn ROD PNG codes into the detector input on the GPU.
 
     Args:
         transform: One of :data:`rmvaes.detector_input.TRANSFORMS`, or ``None`` for LOD data and ``pre``.
         pre: One of :data:`PRE_MODES` to attach :class:`rmvaes.preprocess.RodPreprocessor` to the model instead.
+        scale: Shrink the detector's input by this factor inside the model (#125); 1 keeps it.
 
     Returns:
         classes: ``(trainer, validator)``, or ``(None, None)`` to keep Ultralytics' own.
 
     Raises:
-        ValueError: Both ``transform`` and ``pre`` are given.
+        ValueError: Both ``transform`` and ``pre`` are given, or ``scale`` < 1 without either.
     """
     if transform is not None and pre is not None:
         raise ValueError("--input 和 --pre 只能選一個")
     if transform is None and pre is None:
+        if scale != 1:
+            raise ValueError("--detector-size 只用在 ROD 的 --input 或 --pre")
         return None, None
     from copy import copy
 
+    import torch
     from ultralytics.models.yolo.detect import DetectionTrainer, DetectionValidator
     from ultralytics.nn.tasks import DetectionModel
     from ultralytics.utils import RANK
 
     from rmvaes.detector_input import detector_input
-    from rmvaes.preprocess import RodPreprocessor
+    from rmvaes.preprocess import DetectorResize, RodPreprocessor, detector_size
 
     class RodValidator(DetectionValidator):
-        """Validator applying the fixed ROD input transform after Ultralytics' preprocessing."""
+        """Validator applying the fixed ROD input transform after Ultralytics' preprocessing.
+
+        With ``scale`` < 1 the model shrinks its input; the predicted boxes are
+        mapped back to the loaded image, where the labels are.
+        """
 
         def preprocess(self, batch: dict) -> dict:
             batch = super().preprocess(batch)
             if transform is not None:
                 batch["img"] = detector_input(batch["img"], transform)
+            self.input_hw = tuple(batch["img"].shape[-2:])
             return batch
+
+        def postprocess(self, preds):
+            preds = super().postprocess(preds)
+            if scale != 1:
+                h, w = self.input_hw
+                content_h, content_w, _, _ = detector_size(h, w, scale)
+                for pred in preds:
+                    gain = torch.tensor([w / content_w, h / content_h] * 2, device=pred["bboxes"].device)
+                    pred["bboxes"] = pred["bboxes"] * gain.to(pred["bboxes"].dtype)
+            return preds
 
     class RodTrainer(DetectionTrainer):
         """Trainer applying the fixed ROD input transform, or building the model with the learnable one."""
@@ -194,14 +223,17 @@ def input_classes(transform: str | None, pre: str | None = None) -> tuple[type |
 
         def get_model(self, cfg=None, weights=None, verbose: bool = True):
             if pre is None:
-                return super().get_model(cfg, weights, verbose)
+                model = super().get_model(cfg, weights, verbose)
+                if scale != 1:
+                    model.pre = DetectorResize(scale)
+                return model
             # The detector sees the preprocessor's RGB; the model's input stays the dataset's four planes.
             model = DetectionModel(cfg, nc=self.data["nc"], ch=RodPreprocessor.out_channels,
                                    verbose=verbose and RANK == -1)
             model = self.set_model_names_for_load(model)
             if weights:
                 model.load(weights)
-            model.pre = RodPreprocessor(predict=pre == "predict")
+            model.pre = RodPreprocessor(predict=pre == "predict", scale=scale)
             model.yaml["channels"] = RodPreprocessor.in_channels
             return model
 
@@ -286,9 +318,13 @@ def main() -> None:
     pad_value = args.pad_value if args.pad_value is not None else (0 if args.pre is not None else None)
     if pad_value is not None:
         train_args["pad_value"] = pad_value
-    trainer, validator = input_classes(args.input, args.pre)
+    if args.detector_size is not None and not 0 < args.detector_size <= args.imgsz:
+        raise ValueError(f"--detector-size 要在 1 到 --imgsz（{args.imgsz}）之間，收到 {args.detector_size}")
+    scale = 1.0 if args.detector_size is None else args.detector_size / args.imgsz
+    trainer, validator = input_classes(args.input, args.pre, scale)
     cfg = {"model": args.model, "ultralytics": fork, "train": train_args, "data": data, "screen_epoch": args.screen_epoch,
-           "input": args.input, "pre": args.pre, "aug": args.aug, "time_only": args.time_only}
+           "input": args.input, "pre": args.pre, "aug": args.aug, "detector_size": args.detector_size,
+           "detector_scale": scale, "time_only": args.time_only}
     files = {"data": args.data}
     if Path(args.model).is_file():
         files["init_weights"] = Path(args.model)

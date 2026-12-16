@@ -84,3 +84,6 @@ PREDICTOR_STRIDE = 16
 """Input pixels per cell of the parameter maps (#121): 928 x 1440 planes give 58 x 90 maps."""
 PREDICTOR_WIDTH = 16
 """Feature channels of the parameter predictor's convolutions (#121)."""
+
+DETECTOR_STRIDE = 32
+"""The detector's largest stride: its input sides are padded to a multiple of it (#125)."""
