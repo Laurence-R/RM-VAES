@@ -1,0 +1,19 @@
+{
+  "op": "denoise",
+  "shape": [
+    1,
+    4,
+    928,
+    1440
+  ],
+  "map_shape": [
+    1,
+    1,
+    58,
+    90
+  ],
+  "precision": "fp32",
+  "repeats": 500,
+  "warmup": 50,
+  "gpu": "NVIDIA GeForce RTX 3080"
+}
