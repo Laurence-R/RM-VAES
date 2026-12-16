@@ -1,0 +1,15 @@
+{
+  "name": "2026-12-16-latency-op-denoise",
+  "experiment": "operator-latency",
+  "status": "finished",
+  "started_at": "2026-12-16T21:05:35+08:00",
+  "finished_at": "2026-12-16T21:05:41+08:00",
+  "duration_s": 5.9,
+  "argv": [
+    "scripts/benchmark_operators.py",
+    "--op",
+    "denoise"
+  ],
+  "tags": {},
+  "error": null
+}
