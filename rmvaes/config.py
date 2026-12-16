@@ -47,6 +47,17 @@ DENOISE_RADIUS = 2
 DENOISE_EPS = 1.0
 """Guided-filter regularization, in units of the stabilized noise variance; best on LOD train pairs (#52, was 2)."""
 
+RAW_DENOISE_RADIUS = 2
+"""Window radius of the ROD denoiser (#108), on the half-resolution Bayer planes (10 x 10 mosaic pixels)."""
+RAW_DENOISE_LAMBDA = 1.0
+"""Starting value of the learned ``lambda`` in ``eps = lambda * window mean`` (#108), in DN.
+
+ROD's night Bayer noise is ``var = 4.9 * x`` (#102); the guide averages the
+four planes, so its noise variance is about ``1.2 * x`` and ``lambda = 1``
+starts ``eps`` near the guide's noise variance."""
+RAW_DENOISE_FLOOR = 1.0
+"""Smallest window mean, in DN, used for ``eps``; keeps ``eps > 0`` in windows clipped to 0."""
+
 PROTECT_CONF = 0.1
 """Confidence above which a protector candidate's mask joins the object mask (#57).
 
