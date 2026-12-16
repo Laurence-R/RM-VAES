@@ -106,11 +106,15 @@ TensorRT engine 改用 CUDA graph 可以明顯降低延遲（已知問題 11）�
 | --- | --- | --- | --- | --- |
 | 降噪 `RawDenoiser`（#108，半徑 2，Bayer 四通道） | 2.14 / 3.59 | 2.21 / 3.11 | 4.17 / 4.91 | `2026-12-17-latency-op-denoise` |
 | 色調曲線 `ToneCurve`（#109，8 段，`half_rgb` 三通道） | 1.07 / 1.42 | 1.31 / 2.01 | 2.69 / 3.26 | `2026-12-17-latency-op-tone` |
+| 整段前處理 `RodPreprocessor`（#121，固定參數：解碼平方根 → 降噪 → `half_rgb` → 色調曲線） | 3.48 / 4.24 | — | 7.72 / 7.77 | `2026-12-17-latency-op-pre-fixed` |
+| 整段前處理加參數預測網路（#121，5,538 個參數，自己產生 58 × 90 的 λ 圖與 θ 圖） | 4.26 / 4.93 | — | 8.90 / 8.99 | `2026-12-17-latency-op-pre-predict` |
 
 - 輸入是隨機的 DN：算子是固定的算術，花費和像素值無關。
 - 參數圖用 `rmvaes.upsample.resize_bilinear`（兩次矩陣乘法）放大。`F.interpolate` 的反向傳播用 atomicAdd 把每個像素的梯度加回參數圖，58 × 90 → 928 × 1440 每通道約 0.8 ms：色調曲線的 9 個節點要約 7 ms，訓練一步 9.4 ms；改成矩陣乘法後 2.69 ms，數值相同。降噪的 λ 圖只有一個通道，訓練一步從 4.88 ms（`2026-12-16-latency-op-denoise`，用 `F.interpolate`）降到 4.17 ms。
 - 色調曲線另外試過不用 `gather` 的寫法（y = Σₖ 升幅ₖ × clamp(uK − k, 0, 1)），推論 1.94 ms、訓練一步 11.3 ms，都比較慢，沒有採用。
 - 把降噪的幾次 `box_mean` 合成一次 `avg_pool2d` 呼叫（先 `torch.cat`）反而慢約 10%（P50 2.39 ms），沒有採用。
+- 端到端的粗估（還沒實測）：上傳約 1.9 ms、加預測網路的前處理 P99 4.9 ms、YOLO26n 的 TensorRT FP16 約 1.7 ms，合計約 8.5 ms，遠低於 33 ms。實際部署時前處理要留在 FP32（值到 2²⁴），匯出 TensorRT 的做法在 #110 量端到端延遲時決定。
+- ultralytics 驗證前的 warmup 用 `torch.empty` 當假輸入，未初始化的值偶爾是 NaN，色調曲線的 `gather` 因此越界、CUDA 報 device-side assert（#121 試跑時遇到一次）；`apply_curve` 改成 NaN 時索引取 0、輸出仍是 NaN。ultralytics 算 FLOPs 時用第一層卷積的通道數（3）造假輸入，前處理會拒絕，ultralytics 接住例外，模型摘要的 GFLOPs 因此不顯示，不影響訓練。
 - 33 ms 的預算（決策紀錄 2026-12-16）扣掉 `log` 基準的 4.15 ms（其中的 log 轉換換成色調曲線）、降噪的 P99 3.6 ms 與色調曲線的 P99 2.0 ms，還剩約 23 ms 給參數預測網路。
 
 ### ROD 雜訊依格內最亮像素分段（#108 探索，2026-12-16，暫存腳本、沒有 run）

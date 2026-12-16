@@ -1,0 +1,15 @@
+{
+  "name": "2026-12-17-latency-op-pre-predict",
+  "experiment": "operator-latency",
+  "status": "finished",
+  "started_at": "2026-12-17T01:32:58+08:00",
+  "finished_at": "2026-12-17T01:33:06+08:00",
+  "duration_s": 8.1,
+  "argv": [
+    "scripts/benchmark_operators.py",
+    "--op",
+    "pre-predict"
+  ],
+  "tags": {},
+  "error": null
+}
