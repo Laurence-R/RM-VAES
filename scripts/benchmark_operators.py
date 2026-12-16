@@ -1,6 +1,7 @@
 """Latency of the learnable ROD preprocessing operators on this GPU, at the detector's resolution.
 
-Times each operator in FP32 on Bayer planes of 4 x 928 x 1440 (batch 1) with CUDA events:
+Times each operator in FP32 at 928 x 1440 (batch 1) with CUDA events, the denoiser on the four Bayer
+planes and the tone curve on ``half_rgb``:
 
 * ``global``: inference with the learned global parameter;
 * ``map``: inference with a low-resolution parameter map (1/16 of the planes: 58 x 90), upsampled;
@@ -26,8 +27,9 @@ from rmvaes.datasets.rod import RAW_HEIGHT, RAW_WIDTH
 from rmvaes.experiment import start_run
 from rmvaes.experiment.run import RUNS_DIR
 from rmvaes.raw_denoise import RawDenoiser
+from rmvaes.tone_curve import ToneCurve
 
-OPERATORS = ("denoise",)
+OPERATORS = ("denoise", "tone")
 MAP_STRIDE = 16
 MODES = ("global", "map", "train")
 
@@ -60,6 +62,10 @@ def build(op: str, device: torch.device) -> tuple[torch.nn.Module, torch.Tensor,
     if op == "denoise":
         x = 1e5 * torch.rand((1, 4, height, width), generator=g, device=device)
         return RawDenoiser().to(device), x, 0.1 * torch.randn((1, 1, *small), generator=g, device=device)
+    if op == "tone":
+        model = ToneCurve()
+        x = 1e5 * torch.rand((1, 3, height, width), generator=g, device=device)
+        return model.to(device), x, 0.1 * torch.randn((1, model.segments, *small), generator=g, device=device)
     raise ValueError(f"沒有這個算子：{op}")
 
 

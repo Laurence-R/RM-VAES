@@ -1,0 +1,12 @@
+{
+  "commit": "d29b094148e0c62bdfa51cacc681491ac099af27",
+  "branch": "feat/109-tone-curve",
+  "dirty": false,
+  "untracked": [
+    "runs/2026-12-17-latency-op-tone/config.json",
+    "runs/2026-12-17-latency-op-tone/environment.json",
+    "runs/2026-12-17-latency-op-tone/git.json",
+    "runs/2026-12-17-latency-op-tone/metrics.json",
+    "runs/2026-12-17-latency-op-tone/run.json"
+  ]
+}

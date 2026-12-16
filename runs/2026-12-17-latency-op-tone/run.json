@@ -1,0 +1,15 @@
+{
+  "name": "2026-12-17-latency-op-tone",
+  "experiment": "operator-latency",
+  "status": "finished",
+  "started_at": "2026-12-17T00:35:44+08:00",
+  "finished_at": "2026-12-17T00:35:48+08:00",
+  "duration_s": 3.9,
+  "argv": [
+    "scripts/benchmark_operators.py",
+    "--op",
+    "tone"
+  ],
+  "tags": {},
+  "error": null
+}

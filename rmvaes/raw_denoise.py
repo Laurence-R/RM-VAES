@@ -19,11 +19,11 @@ from __future__ import annotations
 import math
 
 import torch
-import torch.nn.functional as F
 from torch import nn
 
 from rmvaes.config import RAW_DENOISE_FLOOR, RAW_DENOISE_LAMBDA, RAW_DENOISE_RADIUS
 from rmvaes.denoise import box_mean
+from rmvaes.upsample import resize_bilinear
 
 
 def relative_guided_filter(
@@ -65,7 +65,8 @@ class RawDenoiser(nn.Module):
 
     ``lambda = exp(log_lambda + map)``, where ``log_lambda`` is a learned
     scalar and ``map`` an optional low-resolution log-offset (from the
-    parameter predictor, #110) upsampled bilinearly to the planes' size. A map
+    parameter predictor, #110) upsampled bilinearly to the planes' size
+    (:func:`rmvaes.upsample.resize_bilinear`). A map
     of zeros gives the global filter, so a predictor that starts at 0 starts
     from the learned global value.
 
@@ -98,7 +99,7 @@ class RawDenoiser(nn.Module):
             return self.log_lambda.exp().view(1, 1, 1, 1)
         if log_map.dim() != 4 or log_map.shape[1] != 1:
             raise ValueError(f"λ 圖的形狀要是 (N, 1, h, w)，收到 {tuple(log_map.shape)}")
-        up = F.interpolate(log_map.to(self.log_lambda.dtype), size=size, mode="bilinear", align_corners=False)
+        up = resize_bilinear(log_map.to(self.log_lambda.dtype), size)
         return (self.log_lambda + up).exp()
 
     def forward(self, planes: torch.Tensor, log_map: torch.Tensor | None = None) -> torch.Tensor:
@@ -109,7 +110,7 @@ class RawDenoiser(nn.Module):
             log_map: Optional log-offset of ``lambda``, shape ``(N, 1, h, w)``.
 
         Returns:
-            denoised: Same shape, in the dtype of the module's parameters.
+            denoised: Same shape, in the dtype of the module's parameters; autocast is off inside.
 
         Raises:
             ValueError: ``planes`` is not 4-D, or the batch sizes differ.
@@ -118,5 +119,7 @@ class RawDenoiser(nn.Module):
             raise ValueError(f"輸入的形狀要是 (N, C, H, W)，收到 {tuple(planes.shape)}")
         if log_map is not None and log_map.shape[0] != planes.shape[0]:
             raise ValueError(f"λ 圖有 {log_map.shape[0]} 張，輸入有 {planes.shape[0]} 張")
-        lam = self.lambda_map(tuple(planes.shape[-2:]), log_map)
-        return relative_guided_filter(planes.to(self.log_lambda.dtype), lam, self.radius)
+        # The window variance needs FP32 even when the detector trains with autocast.
+        with torch.autocast(planes.device.type, enabled=False):
+            lam = self.lambda_map(tuple(planes.shape[-2:]), log_map)
+            return relative_guided_filter(planes.to(self.log_lambda.dtype), lam, self.radius)
