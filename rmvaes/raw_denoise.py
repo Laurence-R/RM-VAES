@@ -82,6 +82,11 @@ class RawDenoiser(nn.Module):
         self.radius = radius
         self.log_lambda = nn.Parameter(torch.tensor(math.log(init_lambda)))
 
+    @property
+    def dtype(self) -> torch.dtype:
+        """Compute dtype: the parameter's, at least float32, also in a model converted to FP16."""
+        return torch.promote_types(self.log_lambda.dtype, torch.float32)
+
     def lambda_map(self, size: tuple[int, int], log_map: torch.Tensor | None = None) -> torch.Tensor:
         """``lambda`` at every pixel.
 
@@ -95,12 +100,13 @@ class RawDenoiser(nn.Module):
         Raises:
             ValueError: ``log_map`` is not ``(N, 1, h, w)``.
         """
+        log_lambda = self.log_lambda.to(self.dtype)
         if log_map is None:
-            return self.log_lambda.exp().view(1, 1, 1, 1)
+            return log_lambda.exp().view(1, 1, 1, 1)
         if log_map.dim() != 4 or log_map.shape[1] != 1:
             raise ValueError(f"λ 圖的形狀要是 (N, 1, h, w)，收到 {tuple(log_map.shape)}")
-        up = resize_bilinear(log_map.to(self.log_lambda.dtype), size)
-        return (self.log_lambda + up).exp()
+        up = resize_bilinear(log_map.to(self.dtype), size)
+        return (log_lambda + up).exp()
 
     def forward(self, planes: torch.Tensor, log_map: torch.Tensor | None = None) -> torch.Tensor:
         """Denoise.
@@ -110,7 +116,7 @@ class RawDenoiser(nn.Module):
             log_map: Optional log-offset of ``lambda``, shape ``(N, 1, h, w)``.
 
         Returns:
-            denoised: Same shape, in the dtype of the module's parameters; autocast is off inside.
+            denoised: Same shape, in :attr:`dtype`; autocast is off inside.
 
         Raises:
             ValueError: ``planes`` is not 4-D, or the batch sizes differ.
@@ -122,4 +128,4 @@ class RawDenoiser(nn.Module):
         # The window variance needs FP32 even when the detector trains with autocast.
         with torch.autocast(planes.device.type, enabled=False):
             lam = self.lambda_map(tuple(planes.shape[-2:]), log_map)
-            return relative_guided_filter(planes.to(self.log_lambda.dtype), lam, self.radius)
+            return relative_guided_filter(planes.to(self.dtype), lam, self.radius)

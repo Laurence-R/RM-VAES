@@ -7,6 +7,10 @@ planes and the tone curve on ``half_rgb``:
 * ``map``: inference with a low-resolution parameter map (1/16 of the planes: 58 x 90), upsampled;
 * ``train``: forward and backward with the map, as one training step costs without the detector.
 
+``pre-fixed`` and ``pre-predict`` time the whole preprocessing of #121 (square-root codes of the four planes
+to the detector's RGB): global parameters only, or with the parameter predictor making its own maps; they
+have no ``map`` mode, and ``train`` is forward and backward of the whole chain.
+
 The operators are fixed arithmetic whose cost does not depend on the pixel values, so the input
 is random DN rather than ROD frames.
 
@@ -26,10 +30,11 @@ import torch
 from rmvaes.datasets.rod import RAW_HEIGHT, RAW_WIDTH
 from rmvaes.experiment import start_run
 from rmvaes.experiment.run import RUNS_DIR
+from rmvaes.preprocess import RodPreprocessor
 from rmvaes.raw_denoise import RawDenoiser
 from rmvaes.tone_curve import ToneCurve
 
-OPERATORS = ("denoise", "tone")
+OPERATORS = ("denoise", "tone", "pre-fixed", "pre-predict")
 MAP_STRIDE = 16
 MODES = ("global", "map", "train")
 
@@ -44,7 +49,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def build(op: str, device: torch.device) -> tuple[torch.nn.Module, torch.Tensor, torch.Tensor]:
+def build(op: str, device: torch.device) -> tuple[torch.nn.Module, torch.Tensor, torch.Tensor | None]:
     """The operator, an input, and a parameter map for it.
 
     Args:
@@ -54,7 +59,7 @@ def build(op: str, device: torch.device) -> tuple[torch.nn.Module, torch.Tensor,
     Returns:
         module: The operator.
         x: Its input, batch 1, at the detector's resolution.
-        param_map: A low-resolution map of its parameters.
+        param_map: A low-resolution map of its parameters, or ``None`` for the whole preprocessing.
     """
     height, width = RAW_HEIGHT // 2, RAW_WIDTH // 2
     small = (height // MAP_STRIDE, width // MAP_STRIDE)
@@ -66,6 +71,9 @@ def build(op: str, device: torch.device) -> tuple[torch.nn.Module, torch.Tensor,
         model = ToneCurve()
         x = 1e5 * torch.rand((1, 3, height, width), generator=g, device=device)
         return model.to(device), x, 0.1 * torch.randn((1, model.segments, *small), generator=g, device=device)
+    if op in ("pre-fixed", "pre-predict"):
+        x = torch.rand((1, 4, height, width), generator=g, device=device)  # square-root codes over 65535
+        return RodPreprocessor(predict=op == "pre-predict").to(device), x, None
     raise ValueError(f"沒有這個算子：{op}")
 
 
@@ -74,7 +82,7 @@ def summary(times: list[float]) -> dict[str, float]:
     return {"p50_ms": float(np.percentile(t, 50)), "p99_ms": float(np.percentile(t, 99)), "mean_ms": float(t.mean())}
 
 
-def time_mode(module: torch.nn.Module, x: torch.Tensor, param_map: torch.Tensor, mode: str,
+def time_mode(module: torch.nn.Module, x: torch.Tensor, param_map: torch.Tensor | None, mode: str,
               warmup: int, repeats: int) -> list[float]:
     """Milliseconds of each repeat of one mode, after ``warmup`` untimed runs."""
     start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
@@ -82,11 +90,15 @@ def time_mode(module: torch.nn.Module, x: torch.Tensor, param_map: torch.Tensor,
     for step in range(warmup + repeats):
         module.zero_grad(set_to_none=True)
         start.record()
+        if param_map is None:
+            args = (x,)
+        else:
+            args = (x, param_map.requires_grad_() if mode == "train" else param_map if mode == "map" else None)
         if mode == "train":
-            module(x, param_map.requires_grad_()).mean().backward()
+            module(*args).mean().backward()
         else:
             with torch.no_grad():
-                module(x, param_map if mode == "map" else None)
+                module(*args)
         end.record()
         torch.cuda.synchronize()
         if step >= warmup:
@@ -99,11 +111,13 @@ def main() -> None:
     args = parse_args()
     device = torch.device("cuda:0")
     module, x, param_map = build(args.op, device)
-    cfg = {"op": args.op, "shape": list(x.shape), "map_shape": list(param_map.shape), "precision": "fp32",
+    modes = MODES if param_map is not None else tuple(m for m in MODES if m != "map")
+    cfg = {"op": args.op, "shape": list(x.shape), "map_shape": None if param_map is None else list(param_map.shape),
+           "precision": "fp32",
            "repeats": args.repeats, "warmup": args.warmup, "gpu": torch.cuda.get_device_name(device)}
     with start_run(name=args.name or f"latency-op-{args.op}", experiment="operator-latency", config=cfg,
                    runs_dir=args.runs_dir) as run:
-        result = {mode: summary(time_mode(module, x, param_map, mode, args.warmup, args.repeats)) for mode in MODES}
+        result = {mode: summary(time_mode(module, x, param_map, mode, args.warmup, args.repeats)) for mode in modes}
         run.log_metrics("synthetic", overall={f"{mode}_{key}": value for mode, stats in result.items()
                                               for key, value in stats.items()})
         for mode, stats in result.items():
