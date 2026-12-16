@@ -36,7 +36,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/tonemap.py` | Linear 與 Reinhard，只有 IMP2026 版本與對照方法用 |
 | `rmvaes/tone_curve.py` | ROD 的可學色調曲線（#109）：`log_encode`（固定的 log，和 `log` 基準相同）→ K = 8 段等寬的單調折線，每段升幅 = softmax(θ)；`ToneCurve` 學全域 θ，可再加 #110 的低解析度 θ 圖（在低解析度算出節點再雙線性放大，每個像素的曲線是相鄰格子曲線的加權平均）；θ = 0 就是 `log` 基準 |
 | `rmvaes/upsample.py` | 參數圖的雙線性放大（`resize_bilinear`）：寫成兩次矩陣乘法，數值同 `F.interpolate(align_corners=False)`，反向傳播快很多（58×90 → 928×1440 每通道約 0.8 ms → 幾乎不花時間） |
-| `rmvaes/detector_input.py` | ROD 偵測器的輸入（#103）：`half_rgb_dn`（每個 2×2 格一個 RGB 像素，DN）、`encode_sqrt`（16-bit PNG 存 `round(16·√DN)`，誤差約雜訊的 1.6%）、`detector_input`（GPU 上解碼成線性值，再做基準的固定轉換 `linear` 或 `log`；解碼要用 FP32） |
+| `rmvaes/detector_input.py` | ROD 偵測器的輸入（#103）：`half_rgb_dn`（每個 2×2 格一個 RGB 像素，DN）、`bayer_planes_dn`（Bayer 四個平面 R、Gr、Gb、B，#120）、`encode_sqrt`（16-bit PNG 存 `round(16·√DN)`，誤差約雜訊的 1.6%）、`detector_input`（GPU 上解碼成線性值，再做基準的固定轉換 `linear` 或 `log`；解碼要用 FP32） |
 | `rmvaes/encoding.py` | LOD `RAW_dark` 的 LibRaw 色調曲線（`decode()` 還原成線性值） |
 | `rmvaes/noise.py` | 單張影像的 Poisson-Gaussian 雜訊估計（純函式，逐通道 `(a, b)`；numpy 參考實作；`statistic="mad"`、`stride` 是管線便宜估計的參考） |
 | `rmvaes/noise_gpu.py` | 批次 torch 版：`estimate_noise_fast`（管線用：隔點取樣、每組 MAD，整批一次同步）與 `estimate_noise_batch`（完整估計，對照用）；都和 numpy 版相同到四捨五入，`tests/test_noise_gpu.py` 對照 |
@@ -51,7 +51,7 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/methods.py` | 共用 RM-VAES 算子的對照方法：`linear`、`reinhard`、`clahe`、`l-r`（`imp2026_lr`，IMP2026 的管線，要用 `paths.LEGACY_SEGMENTER_WEIGHTS`） |
 | `rmvaes/baselines/` | 外部對照方法，目前有 `sci_pp.py`（SCI++）；ZeroDCE++ 待加入 |
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
-| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py`、`show_stages.py`、`check_otsu_lod.py`、`check_rod_raw.py`、`measure_rod_noise.py`、`make_detection_data.py`、`make_rod_detection_data.py`、`train_detector.py`（ROD 資料加 `--input linear|log`）、`eval_detector.py`、`benchmark_detector.py`（ROD 基準從馬賽克到偵測結果的延遲）、`benchmark_operators.py`（可學算子在 1440×928 上的延遲） |
+| `scripts/` | 命令列入口：`run_pipeline.py`、`export_engine.py`、`benchmark.py`、`regression.py`、`index_datasets.py`、`make_splits.py`、`estimate_noise.py`、`lod_conditions.py`、`unprocess_sbu.py`、`lod_pairs.py`、`make_segmentation_data.py`、`train_segmenter.py`、`check_segmenter_lod.py`、`check_protector_lod.py`、`show_stages.py`、`check_otsu_lod.py`、`check_rod_raw.py`、`measure_rod_noise.py`、`make_detection_data.py`、`make_rod_detection_data.py`（`--layout bayer` 存四通道）、`train_detector.py`（ROD 資料加 `--input linear|log`）、`eval_detector.py`、`benchmark_detector.py`（ROD 基準從馬賽克到偵測結果的延遲）、`benchmark_operators.py`（可學算子在 1440×928 上的延遲） |
 
 管線實作上要知道的事（stream、engine、分割與保護的部分是 LOD 的舊管線 #43；ROD 的新管線在 #108–#110 實作）：
 

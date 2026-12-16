@@ -66,6 +66,29 @@ def half_rgb_dn(mosaic: np.ndarray) -> np.ndarray:
     return np.stack([m[0::2, 0::2], green, m[1::2, 1::2]], axis=-1).astype(np.float32)
 
 
+BAYER_ORDER = ("R", "Gr", "Gb", "B")
+"""Channel order of :func:`bayer_planes_dn`: the RGGB cell read row by row."""
+
+
+def bayer_planes_dn(mosaic: np.ndarray) -> np.ndarray:
+    """The four Bayer planes at half resolution, in DN, for the learnable preprocessing (#110).
+
+    Args:
+        mosaic: RGGB mosaic from :func:`rmvaes.datasets.rod.decode_mosaic`, shape ``(H, W)`` with even sides.
+
+    Returns:
+        planes: ``float32`` array of shape ``(H / 2, W / 2, 4)``, channels in :data:`BAYER_ORDER`; integer DN up
+        to 2**24 are exact in float32.
+
+    Raises:
+        ValueError: A side is odd.
+    """
+    if mosaic.ndim != 2 or mosaic.shape[0] % 2 or mosaic.shape[1] % 2:
+        raise ValueError(f"馬賽克的兩邊都必須是偶數，收到 {mosaic.shape}")
+    return np.stack([mosaic[0::2, 0::2], mosaic[0::2, 1::2], mosaic[1::2, 0::2], mosaic[1::2, 1::2]],
+                    axis=-1).astype(np.float32)
+
+
 def encode_sqrt(dn: np.ndarray) -> np.ndarray:
     """Square-root code for a 16-bit PNG.
 

@@ -6,11 +6,13 @@ import numpy as np
 import pytest
 import torch
 
-from rmvaes.datasets.rod import WHITE_LEVEL
+from rmvaes.datasets.rod import RAW_HEIGHT, RAW_WIDTH, WHITE_LEVEL, pack_bayer
 from rmvaes.detector_input import (
+    BAYER_ORDER,
     CODE_MAX,
     FULL_SCALE,
     LOG_KNEE,
+    bayer_planes_dn,
     decode_sqrt,
     detector_input,
     encode_sqrt,
@@ -32,6 +34,38 @@ def test_half_rgb_dn_takes_red_blue_and_averages_greens():
 def test_half_rgb_dn_rejects_odd_sides():
     with pytest.raises(ValueError):
         half_rgb_dn(np.zeros((3, 4), dtype=np.uint32))
+
+
+def test_bayer_planes_dn_keeps_each_site_of_the_cell():
+    mosaic = np.array([[10, 20, 11, 21], [30, 40, 31, 41]], dtype=np.uint32)
+    planes = bayer_planes_dn(mosaic)
+    assert BAYER_ORDER == ("R", "Gr", "Gb", "B")
+    assert planes.shape == (1, 2, 4) and planes.dtype == np.float32
+    np.testing.assert_array_equal(planes[0, 0], [10, 20, 30, 40])
+    np.testing.assert_array_equal(planes[0, 1], [11, 21, 31, 41])
+    np.testing.assert_array_equal(half_rgb_dn(mosaic)[..., 1], planes[..., 1:3].mean(axis=-1))
+    with pytest.raises(ValueError):
+        bayer_planes_dn(np.zeros((4, 3), dtype=np.uint32))
+
+
+def test_bayer_planes_match_the_reader_and_keep_large_values_exact():
+    rng = np.random.default_rng(0)
+    mosaic = rng.integers(0, 2**24, size=(RAW_HEIGHT, RAW_WIDTH), dtype=np.uint32)
+    planes = bayer_planes_dn(mosaic)
+    cells = mosaic.reshape(RAW_HEIGHT // 2, 2, RAW_WIDTH // 2, 2).transpose(0, 2, 1, 3)
+    np.testing.assert_array_equal(planes.astype(np.uint32), cells.reshape(RAW_HEIGHT // 2, RAW_WIDTH // 2, 4))
+    scaled = pack_bayer(mosaic, "night")
+    np.testing.assert_allclose(planes.transpose(2, 0, 1) / WHITE_LEVEL["night"], scaled, rtol=1e-6)
+
+
+def test_four_channel_png_keeps_the_array_order(tmp_path):
+    cv2 = pytest.importorskip("cv2")
+    codes = encode_sqrt(np.arange(4 * 6, dtype=np.float64).reshape(2, 3, 4) * 1e5)
+    path = tmp_path / "planes.png"
+    assert cv2.imwrite(str(path), codes)
+    back = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    assert back.dtype == np.uint16
+    np.testing.assert_array_equal(back, codes)
 
 
 def test_white_level_fits_the_sqrt_code():
