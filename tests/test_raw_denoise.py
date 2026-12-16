@@ -5,8 +5,18 @@ import math
 import pytest
 import torch
 
-from rmvaes.denoise import box_mean, guided_filter
-from rmvaes.raw_denoise import RawDenoiser, relative_guided_filter
+from rmvaes.raw_denoise import RawDenoiser, box_mean, relative_guided_filter
+
+
+def guided_filter(guide: torch.Tensor, x: torch.Tensor, radius: int, eps: float) -> torch.Tensor:
+    """Reference: He et al.'s guided filter with a one-channel guide and a fixed ``eps``."""
+    mean_g = box_mean(guide, radius)
+    mean_x = box_mean(x, radius)
+    var_g = (box_mean(guide * guide, radius) - mean_g**2).clamp_min(0)
+    cov = box_mean(guide * x, radius) - mean_g * mean_x
+    slope = cov / (var_g + eps)
+    offset = mean_x - slope * mean_g
+    return box_mean(slope, radius) * guide + box_mean(offset, radius)
 
 
 def _noisy(level: float, shape=(1, 4, 48, 64), seed: int = 0) -> torch.Tensor:

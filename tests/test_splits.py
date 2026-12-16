@@ -81,23 +81,23 @@ def test_thumbnail_similarity_ignores_exposure():
 
 
 def test_manifest_round_trip_and_verify(tmp_path):
-    data = tmp_path / "LOD" / "a.png"
+    data = tmp_path / "ROD" / "a.raw"
     data.parent.mkdir()
     data.write_bytes(b"abc")
     document = {
-        "dataset": "lod",
-        "rules": {"seed": 0},
-        "splits": {"test": [{"id": "a", "files": {"LOD/a.png": lists.file_sha256(data)}}]},
+        "dataset": "rod",
+        "rules": {"tune_split": "val"},
+        "splits": {"test": [{"id": "a", "files": {"ROD/a.raw": lists.file_sha256(data)}}]},
         "excluded": {"guard": []},
     }
-    path = tmp_path / "lod.json"
+    path = tmp_path / "rod.json"
     path.write_text(lists.dumps(document), encoding="utf-8")
     assert lists.load(path) == document
     assert lists.verify(document, tmp_path) == []
     data.write_bytes(b"abd")
-    assert lists.verify(document, tmp_path) == ["內容不同：LOD/a.png"]
+    assert lists.verify(document, tmp_path) == ["內容不同：ROD/a.raw"]
     data.unlink()
-    assert lists.verify(document, tmp_path, split="test") == ["缺少檔案：LOD/a.png"]
+    assert lists.verify(document, tmp_path, split="test") == ["缺少檔案：ROD/a.raw"]
 
 
 # --- committed lists: no dataset needed, so these run in CI ---
@@ -122,29 +122,6 @@ def test_committed_list_is_well_formed(path):
             for relative, digest in entry["files"].items():
                 assert not relative.startswith("/") and ":" not in relative and ".." not in relative
                 assert re.fullmatch(r"[0-9a-f]{64}", digest)
-
-
-def test_committed_lod_list_follows_its_rules():
-    document = lists.load(SPLITS_DIR / "lod.json")
-    split_of = {int(e["id"]): name for name, entries in document["splits"].items() for e in entries}
-    # The whole release is used: 2230 short exposures with even numbers, none excluded.
-    assert sorted(split_of) == list(range(2, 4461, 2))
-    assert document["excluded"] == {}
-    # Same sizes as the split used by RAW-Adapter and later LOD papers; val comes out of the 1800.
-    assert {name: len(entries) for name, entries in document["splits"].items()} == {
-        "train": 1600,
-        "val": 200,
-        "test": 430,
-    }
-    assert document["rules"]["tune_split"] == "val"
-    groups: dict[str, list[int]] = {}
-    for entries in document["splits"].values():
-        for entry in entries:
-            groups.setdefault(entry["group"], []).append(int(entry["id"]))
-            stems = {path.rsplit("/", 1)[1].split(".")[0] for path in entry["files"]}
-            assert stems == {entry["id"]} and len(entry["files"]) == 3
-    assert all(len(ids) == 10 for ids in groups.values())
-
 
 
 def test_committed_rod_list_follows_its_rules():

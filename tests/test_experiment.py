@@ -62,7 +62,7 @@ def test_run_folder_layout(repo, runs_dir):
     assert _read(run.path / "git.json")["commit"] == _git(repo, "rev-parse", "HEAD")
     environment = _read(run.path / "environment.json")
     assert {"python", "platform", "packages", "cuda", "files"} <= set(environment)
-    assert {"segmenter_pt", "segmenter_engine", "uv_lock"} <= set(environment["files"])
+    assert "uv_lock" in environment["files"]
     assert "torch" in environment["packages"]
 
 

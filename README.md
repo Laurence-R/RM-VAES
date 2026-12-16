@@ -6,13 +6,14 @@
 
 儲存庫：<https://github.com/Laurence-R/RM-VAES>
 
-本儲存庫實作 RM-VAES。它是給夜間自動駕駛用的影像前處理系統：輸入 16-bit HDR，輸出適合既有物件偵測器的 8-bit LDR。優化目標是機器感知，神經網路只負責標出低光區域，像素本身由可解釋的傳統算法修改。內容對應 IMP2026（2026/12/12）投稿全文，全文見 [`docs/IMP2026中文全文 (去識別版).pdf`](<docs/IMP2026中文全文%20(去識別版).pdf>)。
+RM-VAES 是給夜間自動駕駛用的影像前處理：神經網路只預測可解釋算子的參數（降噪強度、色調曲線），像素由這些算子修改，目標是讓下游偵測器偵測得更好。2026-12-13 起改用 ROD（Sony IMX490 車載相機的 24-bit 原始 RAW）從頭重做（#99），整條前處理和 YOLO 一起端到端訓練。
 
-> **研究中（2026-12）：** 程式已換成全程高位元（HBD）的新管線（#43），輸出 16-bit 影像給高位元偵測器，見下方「目前的管線」。論文的方法與數字是 IMP2026 投稿版本，見「IMP2026 投稿版本（L-R）」；它保留為對照方法 `l-r`。
+- IMP2026（2026/12/12）投稿的版本（L-R：HDR → 8-bit LDR）已抽成獨立的私有 repo [Laurence-R/rmvaes-imp2026](https://github.com/Laurence-R/rmvaes-imp2026)，可以直接執行；方法與論文數字見本文最後的「IMP2026 的結果」，全文見 [`docs/IMP2026中文全文 (去識別版).pdf`](<docs/IMP2026中文全文%20(去識別版).pdf>)。
+- LOD 時期的完整程式（HBD 管線、暗區分割、物體保護、消融）在 tag `imp2026-lod`。LOD 公開的 `RAW_dark` 不是原始 RAW（已去馬賽克、乘曝光比、套 BT.709、縮小），所以不再使用。
 
-> 開發者與 AI agent：先讀 [`CLAUDE.md`](CLAUDE.md)（工作規則、程式結構），再看 [`docs/STATUS.md`](docs/STATUS.md)（下一步與已知問題）。
+> 開發者與 AI agent：先讀 [`CLAUDE.md`](CLAUDE.md)（工作規則、程式結構），再看 [`docs/STATUS.md`](docs/STATUS.md)（下一步、已知問題、實驗數字）。
 
-關鍵詞：自動駕駛、即時、LDR、HDR、機器視覺感知
+關鍵詞：自動駕駛、即時、RAW、可解釋、端到端、機器視覺感知
 
 ## 要處理的問題
 
@@ -22,50 +23,97 @@
 
 和偵測器聯合訓練的神經色調映射能把目標轉到機器感知，但前處理綁死某一個偵測器。感測器或偵測架構一換，整條管線就要重訓。
 
-## 系統架構
-
-### 目前的管線（全程高位元，#43）
-
-輸入是 LOD 的 16-bit `RAW_dark`（BT.709 編碼），輸出是同樣編碼的 16-bit 影像，交給用 ultralytics-hbd 訓練的高位元偵測器。中間沒有 8-bit 的環節，也沒有色調映射。神經網路仍只畫暗區權重，像素由降噪與 CLAHE 修改。
+## 系統架構（ROD）
 
 ```text
-RAW_dark → 還原線性 → 雜訊估計 → 降噪 ─┬─ 高位元 CLAHE ─────────────────┐
-                                       └─ 暗區分割 → 雙線性內插的權重 W ─┴─ 融合 → BT.709 編碼 → 16-bit
+ROD RAW（24-bit RGGB）→ Bayer 四平面（R、Gr、Gb、B，1440×928，線性 DN）
+  → 降噪：guided filter，ε = λ × 視窗平均亮度          ← λ（全域，或預測網路給的 λ 圖）
+  → half_rgb：每個 2×2 格一個 RGB 像素
+  → 色調曲線：log 壓到 [0, 1] → 8 段單調折線           ← θ（全域，或預測網路給的 θ 圖）
+  → 縮到偵測器尺寸（960，右下補 0 到 32 的倍數）
+  → YOLO26s → 偵測框
 ```
 
-1. **還原線性。** `RAW_dark` 套過 LibRaw 的 BT.709 曲線，先用 `rmvaes.encoding.decode_tensor` 還原成線性值。
-2. **雜訊估計。** 每張、每個通道估 Poisson-Gaussian 模型 σ² = a·x + b（Foi et al. 2008 的作法）。管線用便宜的版本：每個方向隔一點取樣、每組以 MAD 當變異數，整批在 GPU 上一起算（`rmvaes.noise_gpu.estimate_noise_fast`，約 6 ms，結果和 numpy 版 `rmvaes.noise` 相同到四捨五入）。`process_batch(..., denoise=False)` 跳過雜訊估計與降噪。影片可以重用前面幀的估計（`process_batch(..., noise=...)`）。
-3. **降噪。** GAT → guided filter → 精確無偏反 GAT（`rmvaes.denoise`）。估不出雜訊的影像（例如幾乎全飽和）不降噪、直接通過。
-4. **兩條支線。** 在兩條 CUDA stream 上同時做：
-   - **高位元 CLAHE**（`rmvaes.clahe.clahe_hbd`）：4096 格直方圖建在 BT.709 編碼的亮度上，RGB 依亮度比例縮放。
-   - **暗區分割**：降噪後的影像重新編碼成 BT.709，以 float 做 letterbox（不轉 8-bit），送進 HBD 分割模型（TensorRT FP16）。logits 裁掉補邊、以雙線性內插還原到原尺寸，暗區類別的 softmax 機率就是權重 $W\in[0,1]$。
-5. **融合。** 在線性域融合，再編碼回 BT.709：
+1. **資料。** `scripts/make_rod_detection_data.py` 把 `data/splits/rod.json` 的影像轉成 16-bit PNG，存 `round(16·√DN)`（誤差約雜訊的 1.6%）。`--layout bayer` 存四個 Bayer 平面，給可學前處理用；`--layout rgb` 存 `half_rgb`，給固定轉換的基準用。
+2. **降噪（#108）。** 在線性 DN 的四個 Bayer 平面上做 guided filter，guide 是四平面平均，半徑 2。ε = λ × 視窗平均亮度：散粒雜訊的變異數和亮度成正比，一個 λ 就能讓暗處與亮處依各自的雜訊平滑，不需要相機的雜訊參數。
+3. **色調曲線（#109）。** 先用固定的 log 把 24-bit 壓到 [0, 1]，再接 8 段等寬的單調折線，第 i 段斜率 = 8·softmax(θ)ᵢ。曲線一定單調、端點不變；θ = 0 就是 `log` 基準。R、G、B 共用同一條曲線。
+4. **參數預測網路（#110、#121）。** `--pre predict` 時，一個 5,538 個參數的小網路看 1/16 解析度的影像，輸出 58×90 的 log λ 圖與 θ 圖，加在全域參數上；最後一層初始化為 0，訓練從全域參數出發。`--pre fixed` 只學全域的 λ 與 θ。
+5. **偵測器。** 前處理接在 YOLO 前面當 `model.pre`（ultralytics-hbd fork 的 hook），只用偵測 loss 端到端一起訓練。前處理在 1440×928 的完整解析度做完，才縮到 960 給 YOLO26s（#125）。
+6. **訓練。** 只用不改變雜訊的增強（水平翻轉與 mosaic，整數位移，STATUS 決策紀錄 2026-12-17），batch 8，最多 100 個 epoch，在 val 上選 epoch。
 
-   $$O = I\times(1-W)+I_{CLAHE}\times W$$
+即時標準是 RTX 3080、batch 1、端到端每幀 P99 ≤ 33 ms。整段前處理加預測網路在 1440×928 上 P99 4.93 ms（FP32，`scripts/benchmark_operators.py`）；YOLO26s 在 960 與端到端的延遲還沒量。
 
-   $I$ 是降噪後的影像。舊版遮罩的高斯模糊拿掉了：雙線性內插的機率本身就有平滑的邊界，大於 0.5 的地方正好是 argmax 判成暗區的像素。
-6. **物體保護（選用，#57 的消融）。** `process_batch(..., protector=load_protector())` 在第三條 stream 上用 COCO 預訓練的 YOLO26n-seg（end2end TensorRT engine）讀和暗區分割相同的輸入，把信心 > 0.1 的實例遮罩合成軟遮罩 $M$，融合改用 $W' = W\times(1-M)$，讓暗色物體不被 CLAHE 改動。
-7. **Otsu 門檻（選用，#58 的消融）。** `process_batch(..., weight_source="otsu")` 不用分割模型，改在降噪後的編碼亮度上逐張算 Otsu 門檻當作 W。
+## 目前的結果
 
-| 參數 | 值 |
-| --- | --- |
-| 雜訊估計 | 9×9 平均、16 組、隔點取樣、每組 MAD |
-| 降噪 guided filter | r = 2、ε = 1 |
-| CLAHE clip limit / tile / 直方圖格數 | 2.0 / 16 × 16 / 4096 |
-| 分割模型 | `weights/yolo26n-sem-dark-hbd.pt`（#42），輸入邊長 640 |
-| 輸出 | float RGB `[0, 1]`，BT.709 編碼；`scripts/run_pipeline.py` 存成 16-bit PNG |
+固定轉換的基準（#103，YOLO26n、輸入 1440、會重新取樣的幾何增強；ROD val 1,579 張）：
 
-參數還沒依偵測結果調過，延遲與待辦見 [`docs/STATUS.md`](docs/STATUS.md)。
+| 基準 | mAP50 | mAP50-95 | P | R | F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `linear`（DN / (2²⁴ − 1)） | 0.538 | 0.333 | 0.717 | 0.472 | 0.570 |
+| `log`（log(1 + DN/64) 正規化） | 0.687 | 0.456 | 0.733 | 0.638 | 0.682 |
 
-### IMP2026 投稿版本（L-R）
+接著用同一套設定（YOLO26s、960、noise-safe 增強、batch 8）比四組：`linear`、`log` 基準重訓，以及 `--pre fixed`、`--pre predict`。數字、日夜分開的結果與決策紀錄都在 [`docs/STATUS.md`](docs/STATUS.md)。
 
-> 可以直接執行的論文版本（資料夾批次處理、延遲量測、engine 匯出、逐位元回歸）已抽成獨立的私有 repo [Laurence-R/rmvaes-imp2026](https://github.com/Laurence-R/rmvaes-imp2026)（#127），同一個 engine 下輸出和 `43d9b42` 逐位元相同。
+## 儲存庫結構
 
-以下是論文的方法，現在以 `rmvaes.methods.imp2026_lr`（`render("l-r", ...)`）保留，搭配舊的分割模型 `weights/yolo26n-sem-dark.pt`，輸出和投稿時的管線逐位元相同。
+```text
+.
+├── rmvaes/                    # 核心套件（uv sync 時以 editable 安裝）
+│   ├── preprocess.py          #   RodPreprocessor：解碼 → 降噪 → half_rgb → 色調曲線 → 縮到偵測器尺寸；ParamPredictor
+│   ├── raw_denoise.py         #   Bayer 平面上的 guided filter，ε = λ × 視窗平均亮度
+│   ├── tone_curve.py          #   log + 8 段單調折線的色調曲線
+│   ├── upsample.py            #   參數圖的雙線性放大（矩陣乘法，反向傳播快）
+│   ├── detector_input.py      #   half_rgb、Bayer 平面、平方根編碼、基準的固定轉換
+│   ├── config.py、paths.py    #   超參數、路徑
+│   ├── datasets/              #   ROD 讀取（rod.py）、資料夾結構、切分規則、清單
+│   ├── eval/metrics.py        #   mAP、P/R/F1、bootstrap（純函式）
+│   └── experiment/            #   每個實驗一個 runs/ 資料夾
+├── scripts/                   # 命令列入口（見 CLAUDE.md）
+├── data/splits/rod.json       # 定案的資料清單（檔名 + SHA-256）；影像不進版控
+├── tests/                     # pytest；GPU 測試會在缺少 CUDA 或資料時自動略過
+├── runs/                      # 實驗紀錄；每個 run 只有五個小檔進版控
+├── docs/                      # STATUS（進度與決策）、IMP2026 論文全文
+├── CLAUDE.md                  # 給開發者與 AI agent 的工作規則
+└── pyproject.toml
+```
+
+## 環境與執行
+
+需要 Python 3.13、NVIDIA GPU 與 [uv](https://docs.astral.sh/uv/)。PyTorch 與 TensorRT 用 CUDA 12.6 的輪子（支援到 RTX 40 系列）。偵測器用 [ultralytics-hbd fork](https://github.com/Laurence-R/ultralytics)（讀 16-bit 影像、`model.pre` hook），clone 到 repo 旁邊的 `ultralytics`。
+
+```bash
+uv sync
+# 確認手上的 ROD 和清單相同
+uv run python scripts/make_splits.py verify --data-root <資料根目錄> --dataset rod
+# 產生偵測資料（四通道與三通道）
+uv run python scripts/make_rod_detection_data.py --data-root <資料根目錄> --out <輸出>/bayer --layout bayer
+uv run python scripts/make_rod_detection_data.py --data-root <資料根目錄> --out <輸出>/rgb --layout rgb
+# 訓練（預設 YOLO26s、1440 讀資料、960 給偵測器、batch 8、noise-safe 增強）
+PYTHONPATH="../ultralytics;." YOLO_OFFLINE=1 uv run python scripts/train_detector.py \
+    --data <輸出>/bayer/data.yaml --pre predict --name detector-rod-pre-predict
+# 評估、延遲
+PYTHONPATH="../ultralytics;." uv run python scripts/eval_detector.py --detector runs/<日期>-detector-rod-pre-predict
+uv run python scripts/benchmark_operators.py --op pre-predict
+```
+
+長時間的訓練照 [`CLAUDE.md`](CLAUDE.md) 的做法（獨立 worktree、Windows 工作排程器）。
+
+## 開發
+
+```bash
+uv run pytest                 # 全部測試；沒有 GPU / 資料時，GPU 測試自動略過
+uv run pytest -m "not gpu"    # 只跑 CPU 測試（CI 跑這個）
+uv run ruff check .
+```
+
+## IMP2026 的結果（投稿版本，LOD）
+
+以下是 IMP2026 投稿的方法與數字，數字不改。可以執行的程式在 [Laurence-R/rmvaes-imp2026](https://github.com/Laurence-R/rmvaes-imp2026)（#127，同一個 engine 下輸出和投稿時的管線逐位元相同）。
+
+### 方法（L-R）
+
 
 RM-VAES 全程在 32-bit 浮點數域處理 HDR。暗部遮罩與全圖 CLAHE 分成兩條支線同時進行，匯合後再做 Reinhard 色調映射。神經網路不改像素。
-
-![RM-VAES 系統流程](docs/architecture.png)
 
 1. **載入。** 讀入 16-bit HDR，轉成 float32。本儲存庫把 `uint16` 除以 65535，得到 `[0, 1]`。
 
@@ -95,11 +143,12 @@ RM-VAES 全程在 32-bit 浮點數域處理 HDR。暗部遮罩與全圖 CLAHE �
 | 分割輸入邊長 | 640 |
 | 批次 | 每 32 張載入、處理、寫出後釋放 |
 
-## 實驗
+### 實驗
+
 
 硬體是 RTX 3080 10GB、CUDA 12.6。偵測實驗統一用 YOLO26n 從頭訓練，設定為 epoch 100、batch size 32、image size 640、patience 15。表內數值皆為百分比。
 
-### 資料
+#### 資料
 
 偵測比較使用 LOD Dataset。它有成對的 8-bit sRGB 與未白平衡 16-bit HDR，並分成正常曝光與低曝光。
 
@@ -110,7 +159,7 @@ RM-VAES 全程在 32-bit 浮點數域處理 HDR。暗部遮罩與全圖 CLAHE �
 | 類別 | 8 | 8 | 8 | 8 |
 | 尺寸 | 1200×800 | 同左 | 同左 | 同左 |
 
-### YOLO26-SEM-DARK
+#### YOLO26-SEM-DARK
 
 日間陰影資料集 SBU-Shadow 先做領域對齊：綠色通道偏移 `beta=100` 並截斷，再降曝，使影像接近未經白平衡的 HDR 偏綠外觀。接著以 YOLO26n-sem 預訓練權重微調，epoch 65、batch size 32、image size 640、patience 15。
 
@@ -122,7 +171,7 @@ RM-VAES 全程在 32-bit 浮點數域處理 HDR。暗部遮罩與全圖 CLAHE �
 
 Dark 類別 IoU 0.84、像素準確率 91.2%。
 
-### 色調映射怎麼選
+#### 色調映射怎麼選
 
 在 LOD 上，只用一種色調映射把 16-bit HDR 壓成 LDR，再從頭訓練 YOLO26n。Linear 與 Reinhard 的 mAP 最好，因此遮罩分支用 Linear、最終輸出用 Reinhard。
 
@@ -134,7 +183,7 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 | Recall | 49.5 | 48.0 | 45.9 | 47.7 |
 | F1 | 57.0 | 57.0 | 56.0 | 56.0 |
 
-### 和既有增強方法比較
+#### 和既有增強方法比較
 
 後端都是從頭訓練的 YOLO26n。L / R 表示步驟 2 與步驟 6 的順序：L 是 Linear，R 是 Reinhard。本儲存庫的管線是 **L-R**。
 
@@ -172,149 +221,11 @@ Dark 類別 IoU 0.84、像素準確率 91.2%。
 
 這組比較是「每種前處理各訓練一個偵測器」。固定偵測器權重、跨資料集，以及車載嵌入式平台上的驗證，仍是後續工作。
 
-### 延遲
+#### 延遲
 
 在 RTX 3080 上連續處理時，單張前處理約 12–14 ms，中位數 12.3 ms，低於 30 ms 的即時門檻。主要時間花在 CLAHE。階段之間有重疊，各階段相加會大於牆鐘時間。
 
-新管線的延遲見 [`docs/STATUS.md`](docs/STATUS.md)。本機可用 CUDA Event 重測，圖寫到 `benchmark-charts/gpu_pipeline_latency.png`。重測數值會隨 GPU 與 TensorRT engine 改變，論文報告的中位數是 12.3 ms。
-
-## 儲存庫結構
-
-```text
-.
-├── rmvaes/                  # 核心套件（uv sync 時以 editable 安裝）
-│   ├── config.py            #   論文固定超參數：CLAHE、σ、分割輸入邊長、批次
-│   ├── paths.py             #   repo 根目錄、weights/、路徑解析
-│   ├── io.py                #   HDR 載入、上傳 GPU、寫出 16-bit PNG、tensor ↔ BGR
-│   ├── encoding.py          #   LOD RAW_dark 的 BT.709 曲線（decode / encode）
-│   ├── noise.py             #   單張影像的雜訊估計（numpy 參考實作）
-│   ├── noise_gpu.py         #   批次 GPU 版：便宜估計（管線用）與完整估計
-│   ├── denoise.py           #   GAT → guided filter → 無偏反 GAT
-│   ├── clahe.py             #   高位元 CLAHE
-│   ├── tonemap.py           #   Linear 與 Reinhard（對齊 OpenCV，IMP2026 版本用）
-│   ├── enhance.py           #   8-bit CLAHE、遮罩高斯模糊（IMP2026 版本用）、融合
-│   ├── segmenter.py         #   暗區分割的 TensorRT FP16 推論（float letterbox、軟權重）
-│   ├── pipeline.py          #   雙 stream 編排，process_batch() 是唯一入口
-│   ├── batch.py             #   整個資料夾分批處理
-│   ├── benchmark.py         #   CUDA Event 計時與延遲圖
-│   ├── datasets/            #   資料集讀取
-│   │   ├── lod.py           #     LOD ldr-dark / raw-dark 依編號配對、讀 VOC 標註
-│   │   ├── layout.py        #     LOD 的資料夾結構
-│   │   ├── scenes.py        #     比較畫面用的縮圖
-│   │   ├── splits.py        #     切分規則（連續編號區塊、guard）
-│   │   └── manifest.py      #     清單讀寫與 SHA-256 驗證
-│   ├── eval/                #   偵測評估
-│   │   ├── metrics.py       #     IoU、AP（101 點）、mAP50 / mAP50-95、P / R / F1
-│   │   └── detection.py     #     YOLO 推論、讀 YOLO 標註、COCO → LOD 類別對應
-│   ├── methods.py           #   共用 RM-VAES 算子的對照方法（linear、reinhard、clahe、l-r）
-│   ├── baselines/           #   外部對照方法
-│   │   └── sci_pp.py        #     SCI++（TPAMI 2025），載入 third_party/SCI
-│   └── experiment/          #   實驗紀錄：每個 run 一個 runs/ 資料夾
-├── scripts/                 # 命令列入口
-│   ├── run_pipeline.py      #   資料夾 → 16-bit 輸出
-│   ├── export_engine.py     #   編出 FP16 TensorRT engine
-│   ├── benchmark.py         #   重測延遲並繪圖
-│   ├── regression.py        #   逐位元回歸檢查
-│   ├── index_datasets.py    #   讀一次資料集：SHA-256 與縮圖
-│   └── make_splits.py       #   產生或驗證資料清單
-├── data/splits/             # 定案的資料清單（檔名 + SHA-256）；影像不進版控
-├── weights/                 # 所有 .pt 權重（engine 也放這裡，不進版控）
-├── third_party/SCI/         # SCI++ 上游（git submodule）
-├── tests/                   # pytest；GPU 測試會在缺少 CUDA 或 engine 時自動略過
-├── runs/                    # 實驗紀錄；每個 run 只有五個小檔進版控
-├── docs/                    # 進度與決策、架構圖、論文全文
-├── CLAUDE.md                # 給開發者與 AI agent 的工作規則
-└── pyproject.toml
-```
-
-資料夾 `input-images/`、`input-videos/`、`lod_images/`、管線輸出，以及 `*.engine`、`*.onnx` 不進版控。engine 綁定編譯它的那張 GPU。資料集不在 repo 裡，換電腦時自行放回這些資料夾；每個 run 的成績（`runs/<日期>-<名稱>/` 裡的 `run.json`、`config.json`、`metrics.json`、`git.json`、`environment.json`）會進版控，權重與預測結果不會。
-
-| 權重 | 用途 |
-| --- | --- |
-| `weights/yolo26n-sem-dark-hbd.pt` | HBD 暗區分割（#42），執行管線時必備 |
-| `weights/yolo26n-sem-dark.pt` | IMP2026 的暗部分割，只有對照方法 `l-r` 用 |
-| `weights/*.engine` | `scripts/export_engine.py --weights <pt>` 產生在 `.pt` 旁邊，推論時實際載入 |
-| `weights/yolo26n-seg.pt` | 物體保護（#57）的 COCO 預訓練 YOLO26n-seg，選用。不進版控，`scripts/export_engine.py --protector` 會自動下載並匯出 engine |
-| `weights/yolo26n-sem.pt` | 微調分割模型時的預訓練起點，執行時不載入 |
-| `weights/yolo26n.pt` | YOLO26n 偵測權重，執行時不載入。不進版控，ultralytics 會依名稱自動下載 |
-| `third_party/SCI/TPAMI/weights/weights_1_3500.pt` | SCI++ 官方權重，隨 submodule 取得 |
-
-## 環境與執行
-
-需要 Python 3.13 與 NVIDIA GPU。PyTorch 與 TensorRT 使用 CUDA 12.6 的輪子（支援到 RTX 40 系列，sm_90；驅動要支援 CUDA 12.6）。暗部遮罩只走 CUDA 上的 TensorRT engine。
-
-```bash
-git clone --recurse-submodules https://github.com/Laurence-R/RM-VAES.git   # 已 clone 過：git submodule update --init
-uv sync
-uv run python scripts/export_engine.py
-```
-
-把 LOD 的 16-bit `RAW_dark` PNG 放進 `input-images/`。輸出是 16-bit PNG，在 `output-images-hbd/`。
-
-```bash
-uv run python scripts/run_pipeline.py                     # 可加 --input / --output / --chunk-size
-uv run python scripts/export_engine.py --protector        # 物體保護的 engine，只在要用 --protect 時需要
-uv run python scripts/run_pipeline.py --protect           # 加上物體保護（#57 的消融）；--no-denoise：不降噪（#59）；--otsu：W 用 Otsu 門檻（#58）
-```
-
-在自己的程式裡呼叫：
-
-```python
-from rmvaes import get_device, load_hdr_image, load_segmenter, process_batch
-
-device = get_device()
-model = load_segmenter().to(device)
-hdr = load_hdr_image("frame.png").unsqueeze(0).to(device)  # RAW_dark / 65535
-result = process_batch(hdr, model)
-out = result.fused                                         # (1, 3, H, W)，[0, 1]，BT.709 編碼
-nxt = process_batch(next_hdr, model, noise=result.noise)   # 影片：重用雜訊估計
-```
-
-重測延遲：
-
-```bash
-uv run python scripts/benchmark.py --input ./input-images --output ./benchmark-charts --limit 100
-# 加 --reuse-noise：雜訊估計先做好、不計時，相當於影片後續幀
-# 加 --no-denoise：不估雜訊也不降噪（#59 的消融）
-# 加 --protect：加上物體保護（#57 的消融）
-# 加 --otsu：暗區權重用 Otsu 門檻（#58 的消融）
-```
-
-訓練 HBD 偵測器（#44）：先用管線處理 LOD，再用 ultralytics-hbd 訓練（PyPI 的 ultralytics 會把 16-bit 影像讀成 8-bit）：
-
-```bash
-uv run python scripts/make_detection_data.py --data-root D:/datasets --out D:/datasets/LOD-det/c1   # 可加 --otsu 或 --uniform（W = 1，#91）/ --no-denoise / --protect
-PYTHONPATH=../ultralytics uv run python scripts/train_detector.py --data D:/datasets/LOD-det/c1/data.yaml --name detector-c1
-PYTHONPATH=../ultralytics uv run python scripts/eval_detector.py --detector runs/2026-12-10-detector-c1   # mAP 與信心 0.25 的 P、R、F1（#85）
-```
-
-### 資料集與評估模組
-
-- **LOD**：`lod_images/` 需要成對的 `ldr-dark/`、`raw-dark/`，以及計算 mAP 用的 `labels/`、`data.yaml`。`rmvaes.datasets.lod.pair_folders()` 依檔名開頭的編號配對。
-- **評估**：`rmvaes.eval.detection` 負責跑 YOLO 與讀 YOLO 標註；`rmvaes.eval.metrics.score_detector()` 算 mAP50、mAP50-95、P、R、F1。
-- **對照方法**：`rmvaes.methods`（linear、reinhard、clahe、l-r）；`rmvaes.baselines.sci_pp`（需要 `third_party/SCI` submodule）。ZeroDCE++ 待加入。
-
-實驗用哪些影像寫在 `data/splits/lod.json`（train 1,600 / val 200 / test 430，和 RAW-Adapter 等 LOD 論文同樣是 1,800 / 430）。下載資料集後（`<資料根目錄>/LOD/`，結構見 `rmvaes/datasets/layout.py`），用下面的指令確認手上的檔案和清單相同：
-
-```bash
-uv run python scripts/make_splits.py verify --data-root <資料根目錄>
-```
-
-實驗正在重新規劃，進度見 [`docs/STATUS.md`](docs/STATUS.md) 的「下一步」。
-
-## 開發
-
-```bash
-uv run pytest                 # 全部測試；沒有 GPU / engine / 資料時，GPU 測試自動略過
-uv run pytest -m "not gpu"    # 只跑 CPU 測試（CI 跑這個）
-uv run ruff check .
-```
-
-修改 `rmvaes/` 時，輸出影像必須和修改前逐位元相同，除非這次修改本來就是要改演算法。驗證方式見 [`CLAUDE.md`](CLAUDE.md)。
-
-## 後續
-
-論文指出兩個還沒收斂的方向：把管線放到 NVIDIA Jetson Orin 這類車載平台，量功耗與吞吐量；以及讓 CLAHE 的 tile、clip limit 與高斯核隨場景亮度改變。目前這三個超參數是固定的，集中在 `rmvaes/config.py`。完整待辦見 [`docs/STATUS.md`](docs/STATUS.md)。
+重測數值會隨 GPU、套件與 TensorRT 版本改變；2026-12-17 在同一張 RTX 3080 上用 `rmvaes-imp2026` 重測是 13.9 ms（見該 repo 的 README）。
 
 ## 參考文獻
 
@@ -326,3 +237,5 @@ uv run ruff check .
 4. *Road Vehicles — Safety of the Intended Functionality*, ISO 21448:2022.
 5. Y. Hong et al., “Crafting Object Detection in Very Low Light,” BMVC, 2021.
 6. R. Sapkota et al., “YOLO26: Key Architectural Enhancements and Performance Benchmarking for Real-Time Object Detection,” arXiv:2509.25164, 2025.
+7. K. He, J. Sun, and X. Tang, “Guided Image Filtering,” *IEEE TPAMI*, 2013.
+8. Y. Xu et al., “Toward RAW Object Detection: A New Benchmark and a New Model,” CVPR, 2023.
