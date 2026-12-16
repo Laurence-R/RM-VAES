@@ -1,29 +1,65 @@
 name: 任務 / 實驗
-description: 新功能、實驗、重構或研究待辦（對應 docs/STATUS.md 的待辦）
+description: 新功能、實驗、研究或追蹤（格式和 CLAUDE.md「工作流程」的 issue 格式相同）
 labels: [task]
 body:
   - type: dropdown
     id: kind
     attributes:
       label: 類型
-      options: [功能, 實驗, 重構, 研究, 文件, 部署]
+      description: 追蹤 = 上層 issue，底下的 sub-issue 完成後才關
+      options: [功能, 實驗, 研究, 追蹤, 重構, 文件, 部署]
+    validations:
+      required: true
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景
+      description: 為什麼要做。連到 STATUS 決策紀錄的日期、前面的 issue 或量到的數字
     validations:
       required: true
   - type: textarea
     id: goal
     attributes:
       label: 目標
-      description: 要達成什麼，為什麼
+      description: 一兩句話說要達成什麼
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: 做法
+      description: 具體設計與參數，加上步驟清單；還沒定的地方寫「要決定：…」
+      value: |
+        步驟：
+
+        - [ ] 
     validations:
       required: true
   - type: textarea
     id: done
     attributes:
       label: 完成條件
-      description: 怎樣算完成。例如「LOD 測試集 mAP50 不下降，延遲 P50 低於 15 ms」
+      description: 可以檢查的條目。例如「兩個 run 已 commit」「STATUS 記下 val 的 mAP50-95」「PR 合併」
+      value: |
+        - [ ] 
     validations:
       required: true
   - type: textarea
-    id: notes
+    id: dependencies
     attributes:
-      label: 背景、相關檔案
+      label: 依賴
+      value: |
+        - 上層：#
+        - 需要先完成：
+        - 接著做：
+    validations:
+      required: true
+  - type: textarea
+    id: record
+    attributes:
+      label: 紀錄
+      description: 做的過程中更新
+      value: |
+        - 分支／PR：（開始後填）
+        - run：
+        - 結果：（完成後填）

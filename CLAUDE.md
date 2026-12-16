@@ -141,7 +141,8 @@ uv run python scripts/make_splits.py verify --data-root E:/datasets --dataset ro
 1. 一個 issue 一條分支，直接從 `main` 開，做完開 PR 合回 `main`。不要疊 PR，不要直接 commit 到 `main`。
    - 進度記在 GitHub 看板（<https://github.com/users/Laurence-R/projects/3>）：開始做設 In progress、訓練中設 Running、開 PR 設 Review、完成設 Done，跑出的 run 名稱填 Run ID。
    - PR 內文寫 `Closes #N`，PR 才會連到 issue 與看板。issue 要留到分析才關的，把實作拆成 sub-issue 讓 PR 關閉。
-   - 新的 issue 掛到對應的 parent（目前開著的是 #66 架構消融、#69 最終比較）。
+   - 新的 issue 掛到對應的 parent（目前開著的是 #99 以 ROD 重建研究）。
+   - issue 內文一律用七段 `###` 標題：類型（功能／實驗／研究／追蹤／重構／文件／部署）、背景、目標、做法（含步驟清單）、完成條件（可檢查的清單）、依賴（上層／需要先完成／接著做）、紀錄（分支、PR、run、結果，做的過程中更新）。網頁上開 issue 用 `.github/ISSUE_TEMPLATE/task.yml`；`gh issue create` 不經過範本，要自己照這個格式寫 `--body-file`。
 2. 完成前：`uv run ruff check .`、`uv run pytest` 全過；動到 `rmvaes/` 的話，regression `compare` 也要過。
 3. 有新的決策、實驗數字或已知問題，才更新 `docs/STATUS.md`。FigJam 看板（<https://www.figma.com/board/LA2LjX1lUZiGlAh6XLU0Wt/RM-VAES-Design>）的「路線圖」和 GitHub 看板一起更新：節點顏色對應狀態（圖例在路線圖底部）。完成的工作記在 PR 與 issue，不另外列清單。
 4. commit 訊息用 Conventional Commits（`feat:`、`fix:`、`refactor:`、`docs:`、`test:`、`chore:`），可加 scope。
