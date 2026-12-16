@@ -19,11 +19,11 @@ from __future__ import annotations
 import math
 
 import torch
-import torch.nn.functional as F
 from torch import nn
 
 from rmvaes.config import RAW_DENOISE_FLOOR, RAW_DENOISE_LAMBDA, RAW_DENOISE_RADIUS
 from rmvaes.denoise import box_mean
+from rmvaes.upsample import resize_bilinear
 
 
 def relative_guided_filter(
@@ -65,7 +65,8 @@ class RawDenoiser(nn.Module):
 
     ``lambda = exp(log_lambda + map)``, where ``log_lambda`` is a learned
     scalar and ``map`` an optional low-resolution log-offset (from the
-    parameter predictor, #110) upsampled bilinearly to the planes' size. A map
+    parameter predictor, #110) upsampled bilinearly to the planes' size
+    (:func:`rmvaes.upsample.resize_bilinear`). A map
     of zeros gives the global filter, so a predictor that starts at 0 starts
     from the learned global value.
 
@@ -98,7 +99,7 @@ class RawDenoiser(nn.Module):
             return self.log_lambda.exp().view(1, 1, 1, 1)
         if log_map.dim() != 4 or log_map.shape[1] != 1:
             raise ValueError(f"λ 圖的形狀要是 (N, 1, h, w)，收到 {tuple(log_map.shape)}")
-        up = F.interpolate(log_map.to(self.log_lambda.dtype), size=size, mode="bilinear", align_corners=False)
+        up = resize_bilinear(log_map.to(self.log_lambda.dtype), size)
         return (self.log_lambda + up).exp()
 
     def forward(self, planes: torch.Tensor, log_map: torch.Tensor | None = None) -> torch.Tensor:
