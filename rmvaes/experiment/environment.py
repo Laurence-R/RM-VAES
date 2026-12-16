@@ -20,7 +20,6 @@ PACKAGES = (
     "torch",
     "torchvision",
     "ultralytics",
-    "kornia",
     "numpy",
     "opencv-python",
     "tensorrt-cu12",

@@ -1,27 +1,12 @@
-"""RM-VAES: real-time machine-preferred high-bit-depth preprocessing for night driving.
+"""RM-VAES: learnable, interpretable preprocessing of ROD's raw frames for a night-time detector.
 
 Typical use::
 
-    from rmvaes import get_device, load_hdr_image, load_segmenter, process_batch
+    from rmvaes.preprocess import RodPreprocessor
 
-    device = get_device()
-    model = load_segmenter().to(device)
-    hdr = load_hdr_image("frame.png").unsqueeze(0).to(device)  # LOD RAW_dark / 65535
-    result = process_batch(hdr, model)  # result.fused: BT.709-encoded, high bit depth
-    later = process_batch(next_hdr, model, noise=result.noise)  # video: reuse the noise estimate
+    pre = RodPreprocessor(predict=True).cuda().eval()
+    rgb = pre(codes)  # (N, 4, H, W) square-root codes in [0, 1] -> (N, 3, H, W) RGB in [0, 1]
+
+The IMP2026 version (L-R, HDR to 8-bit LDR) lives in its own repository,
+Laurence-R/rmvaes-imp2026; the LOD-era code is under the tag ``imp2026-lod``.
 """
-
-from rmvaes.device import get_device
-from rmvaes.io import load_hdr_image
-from rmvaes.pipeline import NoiseParams, PipelineResult, process_batch, process_batch_gpu
-from rmvaes.segmenter import load_segmenter
-
-__all__ = [
-    "NoiseParams",
-    "PipelineResult",
-    "get_device",
-    "load_hdr_image",
-    "load_segmenter",
-    "process_batch",
-    "process_batch_gpu",
-]

@@ -19,11 +19,24 @@ from __future__ import annotations
 import math
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from rmvaes.config import RAW_DENOISE_FLOOR, RAW_DENOISE_LAMBDA, RAW_DENOISE_RADIUS
-from rmvaes.denoise import box_mean
 from rmvaes.upsample import resize_bilinear
+
+
+def box_mean(x: torch.Tensor, radius: int) -> torch.Tensor:
+    """Mean over a ``(2r + 1)``-square window, counting only pixels inside the image.
+
+    Args:
+        x: Shape ``(N, C, H, W)``.
+        radius: Window radius.
+
+    Returns:
+        mean: Same shape.
+    """
+    return F.avg_pool2d(x, 2 * radius + 1, stride=1, padding=radius, count_include_pad=False)
 
 
 def relative_guided_filter(

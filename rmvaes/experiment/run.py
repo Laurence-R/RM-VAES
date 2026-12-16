@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from rmvaes.experiment.environment import environment_info, git_diff, git_state
-from rmvaes.paths import REPO_ROOT, RUNS_DIR, SEGMENTER_WEIGHTS
+from rmvaes.paths import REPO_ROOT, RUNS_DIR
 
 RUN_FILE = "run.json"
 CONFIG_FILE = "config.json"
@@ -198,8 +198,7 @@ def start_run(
         config: JSON-serializable configuration.
         tags: Extra labels stored in ``run.json``.
         files: Label to path of files whose SHA-256 is recorded, such as detector
-            weights or a dataset manifest. The segmenter weights, the TensorRT
-            engine, and ``uv.lock`` are always recorded.
+            weights or a dataset manifest. ``uv.lock`` is always recorded.
         runs_dir: Parent folder of run folders.
         repo_root: Repository whose commit and diff are recorded.
 
@@ -222,8 +221,6 @@ def start_run(
     started = datetime.now().astimezone()
     tag_map = dict(tags or {})
     record_files = {
-        "segmenter_pt": SEGMENTER_WEIGHTS,
-        "segmenter_engine": SEGMENTER_WEIGHTS.with_suffix(".engine"),
         "uv_lock": repo_root / "uv.lock",
         **(files or {}),
     }
