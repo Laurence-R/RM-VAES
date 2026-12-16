@@ -86,6 +86,10 @@ def main() -> None:
         names = yaml.safe_load(handle)["names"]
     val_args = {"split": "val", "imgsz": trained["train"]["imgsz"], "batch": trained["train"]["batch"],
                 "workers": args.workers}
+    # Ultralytics keeps only imgsz, data, task and single_cls of a checkpoint's arguments, so the
+    # padding the run trained with (0 for --pre, #119) must be passed again.
+    if "pad_value" in trained["train"]:
+        val_args["pad_value"] = trained["train"]["pad_value"]
     cfg = {"detector": detector.name, "weights": str(weights), "data": str(data_yaml), "conf": args.conf,
            "val": val_args, "ultralytics": fork}
     name = args.name or default_name(detector)
