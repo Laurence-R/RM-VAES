@@ -35,6 +35,10 @@ the detector and are saved in its weights. The detector itself is built for
 three channels, the model's input stays four. Borders of mosaic, affine and
 letterbox are filled with 0 (``pad_value``, #119) unless ``--pad-value`` says
 otherwise: the default 114 gray is about 3.35M DN in this coding.
+
+``--aug noise-safe`` drops scale, translation and rotation so that training
+images keep the sensor noise unchanged (see :data:`AUGMENTATIONS`); the default
+``geometric`` is the recipe above.
 """
 
 from __future__ import annotations
@@ -54,6 +58,21 @@ from rmvaes.paths import REPO_ROOT
 
 PRE_MODES = ("fixed", "predict")
 """``--pre`` choices: global parameters only, or with the parameter predictor (#121)."""
+
+AUGMENTATIONS = {
+    "geometric": {"degrees": 5.0, "scale": 0.5, "translate": 0.1},
+    "noise-safe": {"degrees": 0.0, "scale": 0.0, "translate": 0.0},
+}
+"""``--aug`` choices, the geometric hyperparameters that differ between them.
+
+Both flip horizontally and use mosaic, with no shear, perspective or HSV.
+``geometric`` is the recipe of IMP2026 and #103 (scale, fractional translation,
+±5° rotation). Those resample the image bilinearly, which averages neighbouring
+pixels and lowers the noise variance to about 0.44 of the original on average.
+``noise-safe`` (2026-12-17) keeps only whole-pixel shifts: mosaic places tiles
+at integer offsets and the affine step becomes an integer translation, so every
+pixel is copied unchanged and the denoiser trains on the noise it meets at test
+time."""
 
 
 def parse_args() -> argparse.Namespace:
@@ -79,6 +98,8 @@ def parse_args() -> argparse.Namespace:
                         help="ROD 資料（平方根編碼的 16-bit PNG）在 GPU 上轉成偵測器輸入的方式；LOD 資料不用給")
     parser.add_argument("--pre", choices=PRE_MODES, default=None,
                         help="ROD 四通道資料的可學前處理：fixed（只學全域參數）或 predict（加參數預測網路）")
+    parser.add_argument("--aug", choices=AUGMENTATIONS, default="geometric",
+                        help="幾何增強：geometric（#103 的設定，會重新取樣、改變雜訊）或 noise-safe（只有整數位移，雜訊不變）")
     parser.add_argument("--pad-value", type=int, default=None,
                         help="mosaic、仿射、letterbox 的填充值（0–255 的尺度）；--pre 時預設 0，否則用 fork 的預設 114")
     parser.add_argument("--time-only", action="store_true",
@@ -253,8 +274,8 @@ def main() -> None:
         "data": str(args.data), "epochs": args.epochs, "patience": args.patience, "imgsz": args.imgsz,
         "batch": args.batch, "workers": args.workers, "seed": args.seed, "deterministic": True,
         "pretrained": False,
-        "hsv_h": 0.0, "hsv_s": 0.0, "hsv_v": 0.0, "degrees": 5.0, "flipud": 0.0, "fliplr": 0.5,
-        "mosaic": 1.0, "scale": 0.5, "translate": 0.1,
+        "hsv_h": 0.0, "hsv_s": 0.0, "hsv_v": 0.0, "shear": 0.0, "perspective": 0.0, "flipud": 0.0, "fliplr": 0.5,
+        "mosaic": 1.0, **AUGMENTATIONS[args.aug],
     }
     if args.time_only:
         train_args["val"] = False
@@ -267,7 +288,7 @@ def main() -> None:
         train_args["pad_value"] = pad_value
     trainer, validator = input_classes(args.input, args.pre)
     cfg = {"model": args.model, "ultralytics": fork, "train": train_args, "data": data, "screen_epoch": args.screen_epoch,
-           "input": args.input, "pre": args.pre, "time_only": args.time_only}
+           "input": args.input, "pre": args.pre, "aug": args.aug, "time_only": args.time_only}
     files = {"data": args.data}
     if Path(args.model).is_file():
         files["init_weights"] = Path(args.model)
