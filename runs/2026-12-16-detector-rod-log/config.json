@@ -1,0 +1,44 @@
+{
+  "model": "yolo26n.yaml",
+  "ultralytics": {
+    "version": "8.4.218",
+    "path": "E:\\ultralytics",
+    "commit": "89b933d9adcdc4a0bd6d9732dba6cb48856d5b1f",
+    "dirty": false
+  },
+  "train": {
+    "data": "F:\\datasets\\ROD-det\\rgb\\data.yaml",
+    "epochs": 100,
+    "patience": 15,
+    "imgsz": 1440,
+    "batch": 8,
+    "workers": 4,
+    "seed": 0,
+    "deterministic": true,
+    "pretrained": false,
+    "hsv_h": 0.0,
+    "hsv_s": 0.0,
+    "hsv_v": 0.0,
+    "degrees": 5.0,
+    "flipud": 0.0,
+    "fliplr": 0.5,
+    "mosaic": 1.0,
+    "scale": 0.5,
+    "translate": 0.1
+  },
+  "data": {
+    "path": "F:/datasets/ROD-det/rgb",
+    "train": "images/train",
+    "val": "images/val",
+    "names": {
+      "0": "Car",
+      "1": "Pedestrian",
+      "2": "Cyclist",
+      "3": "Truck",
+      "4": "Tram"
+    }
+  },
+  "screen_epoch": 30,
+  "input": "log",
+  "time_only": false
+}

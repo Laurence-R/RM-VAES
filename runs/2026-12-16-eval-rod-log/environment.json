@@ -1,0 +1,50 @@
+{
+  "python": "3.13.12",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "packages": {
+    "torch": "2.14.1+cu126",
+    "torchvision": "0.29.1+cu126",
+    "ultralytics": "8.4.173",
+    "kornia": "0.8.3",
+    "numpy": "2.5.3",
+    "opencv-python": "5.0.0.93",
+    "tensorrt-cu12": "10.16.1.11",
+    "pyyaml": "6.0.3"
+  },
+  "cuda": {
+    "available": true,
+    "cuda_runtime": "12.6",
+    "cudnn": 91002,
+    "driver": "560.94",
+    "devices": [
+      {
+        "name": "NVIDIA GeForce RTX 3080",
+        "memory_mb": 10239,
+        "capability": "8.6"
+      }
+    ]
+  },
+  "files": {
+    "segmenter_pt": {
+      "path": "weights/yolo26n-sem-dark-hbd.pt",
+      "sha256": "e0744bd0ba2dce6d5d87720d358c88fbd046651bd168c3f4ddb70adf33ed13b7",
+      "size_bytes": 3439879
+    },
+    "segmenter_engine": null,
+    "uv_lock": {
+      "path": "uv.lock",
+      "sha256": "1398bffde4d1b7abf1220aefe28c2f9d4ceda8ec7e0b68a2b347a0633bf1a7e5",
+      "size_bytes": 277409
+    },
+    "weights": {
+      "path": "E:\\RM-VAES\\runs\\2026-12-16-detector-rod-log\\train\\weights\\best.pt",
+      "sha256": "4f57ef7fa9209579f3bad8497f697ceae8e08e9d6745f021c2b30e1769e1d385",
+      "size_bytes": 5519557
+    },
+    "data": {
+      "path": "F:\\datasets\\ROD-det\\rgb\\data.yaml",
+      "sha256": "7686f4402e50ab6b3ed96e2ddeb6b6ef6cf6a12b6f048f578ccba3e48b4d96f4",
+      "size_bytes": 141
+    }
+  }
+}
