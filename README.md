@@ -59,6 +59,8 @@ RAW_dark → 還原線性 → 雜訊估計 → 降噪 ─┬─ 高位元 CLAHE 
 
 ### IMP2026 投稿版本（L-R）
 
+> 可以直接執行的論文版本（資料夾批次處理、延遲量測、engine 匯出、逐位元回歸）已抽成獨立的私有 repo [Laurence-R/rmvaes-imp2026](https://github.com/Laurence-R/rmvaes-imp2026)（#127），同一個 engine 下輸出和 `43d9b42` 逐位元相同。
+
 以下是論文的方法，現在以 `rmvaes.methods.imp2026_lr`（`render("l-r", ...)`）保留，搭配舊的分割模型 `weights/yolo26n-sem-dark.pt`，輸出和投稿時的管線逐位元相同。
 
 RM-VAES 全程在 32-bit 浮點數域處理 HDR。暗部遮罩與全圖 CLAHE 分成兩條支線同時進行，匯合後再做 Reinhard 色調映射。神經網路不改像素。
