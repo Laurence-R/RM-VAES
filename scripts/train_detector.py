@@ -5,7 +5,7 @@
 
 The defaults are the recipe of #110 (STATUS decisions 2026-12-17): YOLO26s,
 100 epochs, patience 15, loading at 1440, the detector's input shrunk to 960
-after the preprocessing, batch 8, four DataLoader workers, noise-safe
+after the preprocessing, batch 6, four DataLoader workers, noise-safe
 augmentation (horizontal flip and mosaic, no HSV), the optimizer left to
 Ultralytics. The epoch is chosen on ``val`` and the best weights are evaluated
 once more on ``val``; ``test`` is not touched.
@@ -92,7 +92,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--patience", type=int, default=15)
     parser.add_argument("--imgsz", type=int, default=1440, help="讀資料與前處理的長邊，預設 1440（ROD 的 half_rgb）")
-    parser.add_argument("--batch", type=int, default=8)
+    parser.add_argument("--batch", type=int, default=6)
     parser.add_argument("--workers", type=int, default=4, help="DataLoader 的行程數；Windows 上每個約占 2 GB 認可記憶體")
     parser.add_argument("--seed", type=int, default=0)
     source = parser.add_mutually_exclusive_group(required=True)
