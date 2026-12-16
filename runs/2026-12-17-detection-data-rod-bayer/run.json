@@ -1,0 +1,21 @@
+{
+  "name": "2026-12-17-detection-data-rod-bayer",
+  "experiment": "detection-data",
+  "status": "finished",
+  "started_at": "2026-12-17T00:54:30+08:00",
+  "finished_at": "2026-12-17T01:20:07+08:00",
+  "duration_s": 1537.3,
+  "argv": [
+    "scripts/make_rod_detection_data.py",
+    "--data-root",
+    "E:/datasets",
+    "--out",
+    "F:/datasets/ROD-det/bayer",
+    "--layout",
+    "bayer",
+    "--name",
+    "detection-data-rod-bayer"
+  ],
+  "tags": {},
+  "error": null
+}

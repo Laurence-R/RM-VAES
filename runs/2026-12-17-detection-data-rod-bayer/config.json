@@ -1,0 +1,18 @@
+{
+  "splits": [
+    "train",
+    "val"
+  ],
+  "out": "F:\\datasets\\ROD-det\\bayer",
+  "limit": null,
+  "classes": [
+    "Car",
+    "Pedestrian",
+    "Cyclist",
+    "Truck",
+    "Tram"
+  ],
+  "layout": "bayer",
+  "storage": "four Bayer planes at half resolution, 16-bit PNG of round(16 * sqrt(DN)), OpenCV array order R/Gr/Gb/B",
+  "png_compression": 3
+}
