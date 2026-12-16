@@ -90,8 +90,9 @@ def main() -> None:
            "val": val_args, "ultralytics": fork}
     name = args.name or default_name(detector)
 
-    _, validator = input_classes(trained.get("input"))
-    cfg["input"] = trained.get("input")
+    scale = trained.get("detector_scale") or 1.0
+    _, validator = input_classes(trained.get("input"), trained.get("pre"), scale)
+    cfg.update(input=trained.get("input"), pre=trained.get("pre"), detector_scale=scale)
 
     with start_run(name=name, experiment="detector-eval", config=cfg, runs_dir=args.runs_dir,
                    files={"weights": weights, "data": data_yaml}) as run:
