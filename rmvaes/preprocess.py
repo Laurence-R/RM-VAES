@@ -17,6 +17,10 @@ Everything runs in FP32 with autocast off, also in a model converted to FP16
 (the validator does that under AMP); the output is cast back to the input's
 dtype for the detector.
 
+With ``scale`` below 1 the RGB is then shrunk for a smaller detector input
+(#125): the noise is handled at full resolution, only the detector sees fewer
+pixels. See :func:`fit_detector`.
+
 In training the chain is checkpointed: at 1440 x 1440 its intermediates take
 about 0.5 GiB per frame, which would not leave room for batch 8 on a 10 GB
 GPU. The backward pass runs the forward once more instead (same values).
@@ -29,7 +33,7 @@ import torch.nn.functional as F
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
-from rmvaes.config import PREDICTOR_STRIDE, PREDICTOR_WIDTH, TONE_SEGMENTS
+from rmvaes.config import DETECTOR_STRIDE, PREDICTOR_STRIDE, PREDICTOR_WIDTH, TONE_SEGMENTS
 from rmvaes.detector_input import decode_sqrt
 from rmvaes.raw_denoise import RawDenoiser
 from rmvaes.tone_curve import ToneCurve, log_encode
@@ -48,6 +52,76 @@ def half_rgb(planes: torch.Tensor) -> torch.Tensor:
         rgb: Shape ``(N, 3, H, W)``.
     """
     return torch.stack([planes[:, 0], (planes[:, 1] + planes[:, 2]) / 2, planes[:, 3]], dim=1)
+
+
+def detector_size(height: int, width: int, scale: float, stride: int = DETECTOR_STRIDE) -> tuple[int, int, int, int]:
+    """Size of the image content and of the padded detector input after scaling.
+
+    Args:
+        height: Input height.
+        width: Input width.
+        scale: Factor in ``(0, 1]``.
+        stride: The padded sides are multiples of it.
+
+    Returns:
+        sizes: ``(content_height, content_width, padded_height, padded_width)``.
+
+    Raises:
+        ValueError: ``scale`` is not in ``(0, 1]``.
+    """
+    if not 0 < scale <= 1:
+        raise ValueError(f"縮放比例要在 (0, 1]，收到 {scale}")
+    h, w = round(height * scale), round(width * scale)
+    return h, w, -(-h // stride) * stride, -(-w // stride) * stride
+
+
+def fit_detector(image: torch.Tensor, scale: float, stride: int = DETECTOR_STRIDE) -> torch.Tensor:
+    """Shrink an image for the detector and pad it to a multiple of the stride.
+
+    Bilinear with antialiasing (each output pixel averages the input it covers),
+    then zeros on the right and bottom, so the content keeps its origin and
+    box coordinates only change by the factor of each axis. With ``scale`` 1
+    the image is returned as is.
+
+    Args:
+        image: Shape ``(N, C, H, W)``.
+        scale: Factor in ``(0, 1]``.
+        stride: The output sides are multiples of it (when ``scale`` < 1).
+
+    Returns:
+        image: Shape ``(N, C, padded_height, padded_width)`` from :func:`detector_size`.
+    """
+    if scale == 1:
+        return image
+    h, w, ph, pw = detector_size(image.shape[-2], image.shape[-1], scale, stride)
+    out = F.interpolate(image, size=(h, w), mode="bilinear", antialias=True, align_corners=False)
+    return F.pad(out, (0, pw - w, 0, ph - h))
+
+
+class DetectorResize(nn.Module):
+    """:func:`fit_detector` as a module, for detectors fed a fixed transform (the ``linear`` and ``log`` baselines).
+
+    Args:
+        scale: Factor in ``(0, 1]``.
+        channels: Input and output channels.
+    """
+
+    def __init__(self, scale: float, channels: int = 3) -> None:
+        super().__init__()
+        detector_size(1, 1, scale)
+        self.scale = scale
+        self.in_channels = self.out_channels = channels
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Resize.
+
+        Args:
+            x: Shape ``(N, C, H, W)``.
+
+        Returns:
+            image: See :func:`fit_detector`.
+        """
+        return fit_detector(x, self.scale)
 
 
 class ParamPredictor(nn.Module):
@@ -102,14 +176,17 @@ class RodPreprocessor(nn.Module):
         predict: Add a :class:`ParamPredictor`; otherwise only the global parameters are learned.
         checkpointed: Recompute the chain in the backward pass instead of keeping its
             intermediates (only in training mode with gradients on).
+        scale: Shrink the output by this factor for the detector (:func:`fit_detector`); 1 keeps it.
     """
 
     in_channels = BAYER_PLANES
     out_channels = 3
 
-    def __init__(self, predict: bool = False, checkpointed: bool = True) -> None:
+    def __init__(self, predict: bool = False, checkpointed: bool = True, scale: float = 1.0) -> None:
         super().__init__()
+        detector_size(1, 1, scale)
         self.checkpointed = checkpointed
+        self.scale = scale
         self.denoise = RawDenoiser()
         self.tone = ToneCurve()
         self.predictor = ParamPredictor(out_channels=1 + self.tone.segments) if predict else None
@@ -121,7 +198,8 @@ class RodPreprocessor(nn.Module):
             x: PNG codes divided by 65535, shape ``(N, 4, H, W)``, planes R, Gr, Gb, B.
 
         Returns:
-            image: Shape ``(N, 3, H, W)``, in ``[0, 1]``, in ``x``'s dtype.
+            image: Shape ``(N, 3, H, W)``, or the padded size of :func:`detector_size` when
+            ``scale`` < 1, in ``[0, 1]``, in ``x``'s dtype.
 
         Raises:
             ValueError: ``x`` does not have 4 channels.
@@ -132,7 +210,7 @@ class RodPreprocessor(nn.Module):
             image = checkpoint(self._chain, x, use_reentrant=False)
         else:
             image = self._chain(x)
-        return image.to(x.dtype)
+        return fit_detector(image, self.scale).to(x.dtype)
 
     def _chain(self, x: torch.Tensor) -> torch.Tensor:
         """Decode, denoise, ``half_rgb`` and tone-map in FP32 with autocast off.
