@@ -26,6 +26,19 @@ trainer and validator decode it on the GPU and apply the fixed transform of
 :func:`rmvaes.detector_input.detector_input`; the run logs ``val`` and, when
 the dataset has ``data-day.yaml`` / ``data-night.yaml``, ``val-day`` and
 ``val-night``.
+
+ROD with learnable preprocessing (#121): ``--pre fixed`` or ``--pre predict`` trains
+on the four-plane dataset (``make_rod_detection_data.py --layout bayer``) with
+:class:`rmvaes.preprocess.RodPreprocessor` attached as ``model.pre`` (needs the
+fork's ``pre`` hook, #118): denoising, ``half_rgb`` and the tone curve train with
+the detector and are saved in its weights. The detector itself is built for
+three channels, the model's input stays four. Borders of mosaic, affine and
+letterbox are filled with 0 (``pad_value``, #119) unless ``--pad-value`` says
+otherwise: the default 114 gray is about 3.35M DN in this coding.
+
+``--aug noise-safe`` drops scale, translation and rotation so that training
+images keep the sensor noise unchanged (see :data:`AUGMENTATIONS`); the default
+``geometric`` is the recipe above.
 """
 
 from __future__ import annotations
@@ -42,6 +55,24 @@ from rmvaes.detector_input import TRANSFORMS
 from rmvaes.experiment import start_run
 from rmvaes.experiment.run import RUNS_DIR
 from rmvaes.paths import REPO_ROOT
+
+PRE_MODES = ("fixed", "predict")
+"""``--pre`` choices: global parameters only, or with the parameter predictor (#121)."""
+
+AUGMENTATIONS = {
+    "geometric": {"degrees": 5.0, "scale": 0.5, "translate": 0.1},
+    "noise-safe": {"degrees": 0.0, "scale": 0.0, "translate": 0.0},
+}
+"""``--aug`` choices, the geometric hyperparameters that differ between them.
+
+Both flip horizontally and use mosaic, with no shear, perspective or HSV.
+``geometric`` is the recipe of IMP2026 and #103 (scale, fractional translation,
+±5° rotation). Those resample the image bilinearly, which averages neighbouring
+pixels and lowers the noise variance to about 0.44 of the original on average.
+``noise-safe`` (2026-12-17) keeps only whole-pixel shifts: mosaic places tiles
+at integer offsets and the affine step becomes an integer translation, so every
+pixel is copied unchanged and the denoiser trains on the noise it meets at test
+time."""
 
 
 def parse_args() -> argparse.Namespace:
@@ -65,6 +96,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--screen-epoch", type=int, default=30, help="另外記下這個 epoch 的 val mAP（消融的短訓練）")
     parser.add_argument("--input", choices=TRANSFORMS, default=None,
                         help="ROD 資料（平方根編碼的 16-bit PNG）在 GPU 上轉成偵測器輸入的方式；LOD 資料不用給")
+    parser.add_argument("--pre", choices=PRE_MODES, default=None,
+                        help="ROD 四通道資料的可學前處理：fixed（只學全域參數）或 predict（加參數預測網路）")
+    parser.add_argument("--aug", choices=AUGMENTATIONS, default="geometric",
+                        help="幾何增強：geometric（#103 的設定，會重新取樣、改變雜訊）或 noise-safe（只有整數位移，雜訊不變）")
+    parser.add_argument("--pad-value", type=int, default=None,
+                        help="mosaic、仿射、letterbox 的填充值（0–255 的尺度）；--pre 時預設 0，否則用 fork 的預設 114")
     parser.add_argument("--time-only", action="store_true",
                         help="只訓練不評估、不寫指標（量訓練時間用，搭配小的 --epochs）")
     parser.add_argument("--runs-dir", default=RUNS_DIR, type=Path, help="run 資料夾的上層（試跑時可指到暫存資料夾）")
@@ -96,38 +133,77 @@ def fork_state(fork: Path) -> dict[str, str | bool]:
             "dirty": bool(git("status", "--porcelain", "--untracked-files=no"))}
 
 
-def input_classes(transform: str | None) -> tuple[type | None, type | None]:
+def check_pre_support() -> None:
+    """Refuse to train with ``--pre`` on a fork without the ``pre`` hook (#118) or ``pad_value`` (#119).
+
+    Raises:
+        RuntimeError: The imported ultralytics lacks either.
+    """
+    import inspect
+
+    from ultralytics.cfg import DEFAULT_CFG_DICT
+    from ultralytics.nn.tasks import BaseModel
+
+    if '"pre"' not in inspect.getsource(BaseModel._predict_once) or "pad_value" not in DEFAULT_CFG_DICT:
+        raise RuntimeError("這個 ultralytics 沒有 model.pre 的 hook（#118）或 pad_value（#119），請更新 fork")
+
+
+def input_classes(transform: str | None, pre: str | None = None) -> tuple[type | None, type | None]:
     """Trainer and validator that turn ROD PNG codes into the detector input on the GPU.
 
     Args:
-        transform: One of :data:`rmvaes.detector_input.TRANSFORMS`, or ``None`` for LOD data.
+        transform: One of :data:`rmvaes.detector_input.TRANSFORMS`, or ``None`` for LOD data and ``pre``.
+        pre: One of :data:`PRE_MODES` to attach :class:`rmvaes.preprocess.RodPreprocessor` to the model instead.
 
     Returns:
         classes: ``(trainer, validator)``, or ``(None, None)`` to keep Ultralytics' own.
+
+    Raises:
+        ValueError: Both ``transform`` and ``pre`` are given.
     """
-    if transform is None:
+    if transform is not None and pre is not None:
+        raise ValueError("--input 和 --pre 只能選一個")
+    if transform is None and pre is None:
         return None, None
     from copy import copy
 
     from ultralytics.models.yolo.detect import DetectionTrainer, DetectionValidator
+    from ultralytics.nn.tasks import DetectionModel
+    from ultralytics.utils import RANK
 
     from rmvaes.detector_input import detector_input
+    from rmvaes.preprocess import RodPreprocessor
 
     class RodValidator(DetectionValidator):
         """Validator applying the fixed ROD input transform after Ultralytics' preprocessing."""
 
         def preprocess(self, batch: dict) -> dict:
             batch = super().preprocess(batch)
-            batch["img"] = detector_input(batch["img"], transform)
+            if transform is not None:
+                batch["img"] = detector_input(batch["img"], transform)
             return batch
 
     class RodTrainer(DetectionTrainer):
-        """Trainer applying the fixed ROD input transform after Ultralytics' preprocessing."""
+        """Trainer applying the fixed ROD input transform, or building the model with the learnable one."""
 
         def preprocess_batch(self, batch: dict) -> dict:
             batch = super().preprocess_batch(batch)
-            batch["img"] = detector_input(batch["img"], transform)
+            if transform is not None:
+                batch["img"] = detector_input(batch["img"], transform)
             return batch
+
+        def get_model(self, cfg=None, weights=None, verbose: bool = True):
+            if pre is None:
+                return super().get_model(cfg, weights, verbose)
+            # The detector sees the preprocessor's RGB; the model's input stays the dataset's four planes.
+            model = DetectionModel(cfg, nc=self.data["nc"], ch=RodPreprocessor.out_channels,
+                                   verbose=verbose and RANK == -1)
+            model = self.set_model_names_for_load(model)
+            if weights:
+                model.load(weights)
+            model.pre = RodPreprocessor(predict=pre == "predict")
+            model.yaml["channels"] = RodPreprocessor.in_channels
+            return model
 
         def get_validator(self):
             return RodValidator(self.test_loader, save_dir=self.save_dir, args=copy(self.args),
@@ -198,14 +274,21 @@ def main() -> None:
         "data": str(args.data), "epochs": args.epochs, "patience": args.patience, "imgsz": args.imgsz,
         "batch": args.batch, "workers": args.workers, "seed": args.seed, "deterministic": True,
         "pretrained": False,
-        "hsv_h": 0.0, "hsv_s": 0.0, "hsv_v": 0.0, "degrees": 5.0, "flipud": 0.0, "fliplr": 0.5,
-        "mosaic": 1.0, "scale": 0.5, "translate": 0.1,
+        "hsv_h": 0.0, "hsv_s": 0.0, "hsv_v": 0.0, "shear": 0.0, "perspective": 0.0, "flipud": 0.0, "fliplr": 0.5,
+        "mosaic": 1.0, **AUGMENTATIONS[args.aug],
     }
     if args.time_only:
         train_args["val"] = False
-    trainer, validator = input_classes(args.input)
+    if args.pre is not None:
+        check_pre_support()
+        if data.get("channels") != 4:
+            raise ValueError(f"--pre 要用四通道的資料（make_rod_detection_data.py --layout bayer），{args.data} 不是")
+    pad_value = args.pad_value if args.pad_value is not None else (0 if args.pre is not None else None)
+    if pad_value is not None:
+        train_args["pad_value"] = pad_value
+    trainer, validator = input_classes(args.input, args.pre)
     cfg = {"model": args.model, "ultralytics": fork, "train": train_args, "data": data, "screen_epoch": args.screen_epoch,
-           "input": args.input, "time_only": args.time_only}
+           "input": args.input, "pre": args.pre, "aug": args.aug, "time_only": args.time_only}
     files = {"data": args.data}
     if Path(args.model).is_file():
         files["init_weights"] = Path(args.model)
@@ -221,9 +304,10 @@ def main() -> None:
             run.log_metrics(f"val-epoch{args.screen_epoch}", overall=screen)
         best = train_dir / "weights" / "best.pt"
         for split, data_file in subset_yamls(args.data).items():
+            extra = {} if pad_value is None else {"pad_value": pad_value}
             metrics = YOLO(str(best)).val(validator=validator, data=str(data_file), split="val", imgsz=args.imgsz,
                                           batch=args.batch, workers=args.workers, project=str(run.path),
-                                          name=f"eval-{split}", exist_ok=True, plots=True)
+                                          name=f"eval-{split}", exist_ok=True, plots=True, **extra)
             box = metrics.box
             overall = {"map50": float(box.map50), "map50_95": float(box.map), "precision": float(box.mp),
                        "recall": float(box.mr), "f1": float(2 * box.mp * box.mr / max(box.mp + box.mr, 1e-9))}

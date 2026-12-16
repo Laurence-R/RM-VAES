@@ -169,3 +169,10 @@ def test_autocast_does_not_lower_precision():
     for a, b in zip(plain, mixed, strict=True):
         assert b.dtype == torch.float32
         assert torch.equal(a, b)
+
+
+def test_nan_input_gives_nan_without_indexing_out_of_bounds():
+    # Ultralytics warms a model up with torch.empty, whose garbage can hold NaN.
+    dn = torch.tensor([float("nan"), 1_000.0]).view(1, 1, 1, 2)
+    y = ToneCurve()(dn, torch.zeros(1, K, 1, 1)).flatten()
+    assert torch.isnan(y[0]) and torch.isfinite(y[1])

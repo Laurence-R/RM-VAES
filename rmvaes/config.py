@@ -79,3 +79,8 @@ HBD_CLAHE_LOG2_MIN = -16.0
 
 TONE_SEGMENTS = 8
 """Segments of the learnable tone curve (#109), equal in log-encoded brightness (each about 4.8x in DN)."""
+
+PREDICTOR_STRIDE = 16
+"""Input pixels per cell of the parameter maps (#121): 928 x 1440 planes give 58 x 90 maps."""
+PREDICTOR_WIDTH = 16
+"""Feature channels of the parameter predictor's convolutions (#121)."""

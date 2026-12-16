@@ -68,7 +68,8 @@ def apply_curve(u: torch.Tensor, knots: torch.Tensor) -> torch.Tensor:
     segments = knots.shape[1] - 1
     knots = knots.expand(u.shape[0], -1, *u.shape[-2:])
     pos = u * segments
-    index = pos.detach().floor().clamp(0, segments - 1)
+    # NaN (e.g. torch.empty warm-up input) would cast to an out-of-range index; it stays NaN through frac.
+    index = torch.nan_to_num(pos.detach(), nan=0.0).floor().clamp(0, segments - 1)
     frac = pos - index
     index = index.long()
     low = torch.gather(knots, 1, index)
@@ -90,6 +91,11 @@ class ToneCurve(nn.Module):
         self.segments = segments
         self.theta = nn.Parameter(torch.zeros(segments))
 
+    @property
+    def dtype(self) -> torch.dtype:
+        """Compute dtype: the parameters', at least float32, also in a model converted to FP16."""
+        return torch.promote_types(self.theta.dtype, torch.float32)
+
     def knots(self, size: tuple[int, int], theta_map: torch.Tensor | None = None) -> torch.Tensor:
         """Knots of every pixel's curve.
 
@@ -103,7 +109,7 @@ class ToneCurve(nn.Module):
         Raises:
             ValueError: ``theta_map`` is not ``(N, K, h, w)``.
         """
-        theta = self.theta.view(1, -1, 1, 1)
+        theta = self.theta.to(self.dtype).view(1, -1, 1, 1)
         if theta_map is None:
             return curve_knots(theta)
         if theta_map.dim() != 4 or theta_map.shape[1] != self.segments:
@@ -121,7 +127,7 @@ class ToneCurve(nn.Module):
             theta_map: Optional offset of ``theta``, shape ``(N, K, h, w)``.
 
         Returns:
-            y: Same shape, in ``[0, 1]``, in the dtype of the module's parameters; autocast is off inside.
+            y: Same shape, in ``[0, 1]``, in :attr:`dtype`; autocast is off inside.
 
         Raises:
             ValueError: ``dn`` is not 4-D, has too many channels, or the batch sizes differ.
@@ -132,5 +138,5 @@ class ToneCurve(nn.Module):
             raise ValueError(f"θ 圖有 {theta_map.shape[0]} 張，輸入有 {dn.shape[0]} 張")
         # DN up to 2**24 and the knots' upsampling stay in FP32 when the detector trains with autocast.
         with torch.autocast(dn.device.type, enabled=False):
-            u = log_encode(dn.to(self.theta.dtype))
+            u = log_encode(dn.to(self.dtype))
             return apply_curve(u, self.knots(tuple(dn.shape[-2:]), theta_map)).clamp(0.0, 1.0)
