@@ -65,3 +65,6 @@ HBD_CLAHE_AXIS = "bt709"
 """Axis of the HBD CLAHE histogram: ``"bt709"`` (encoded luminance) or ``"log2"``."""
 HBD_CLAHE_LOG2_MIN = -16.0
 """Darkest luminance of the ``"log2"`` axis; darker pixels share the first bin."""
+
+TONE_SEGMENTS = 8
+"""Segments of the learnable tone curve (#109), equal in log-encoded brightness (each about 4.8x in DN)."""

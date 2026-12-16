@@ -34,6 +34,8 @@ rmvaes/baselines/sci_pp.py ─► third_party/SCI   上游程式，只用 import
 | `rmvaes/protector.py` | 物體保護（#57）：COCO 預訓練 YOLO26n-seg 的 end2end engine，`detect_objects` 把信心 > `PROTECT_CONF` 的實例遮罩合成軟遮罩 M（`object_logits`），融合用 `W' = W × (1 − M)` |
 | `rmvaes/threshold.py` | Otsu 暗區權重（#58）：降噪後編碼亮度的逐張 Otsu 門檻，在分割模型的尺寸上判斷再雙線性放大，形狀同 `extract_dark_weights` |
 | `rmvaes/tonemap.py` | Linear 與 Reinhard，只有 IMP2026 版本與對照方法用 |
+| `rmvaes/tone_curve.py` | ROD 的可學色調曲線（#109）：`log_encode`（固定的 log，和 `log` 基準相同）→ K = 8 段等寬的單調折線，每段升幅 = softmax(θ)；`ToneCurve` 學全域 θ，可再加 #110 的低解析度 θ 圖（在低解析度算出節點再雙線性放大，每個像素的曲線是相鄰格子曲線的加權平均）；θ = 0 就是 `log` 基準 |
+| `rmvaes/upsample.py` | 參數圖的雙線性放大（`resize_bilinear`）：寫成兩次矩陣乘法，數值同 `F.interpolate(align_corners=False)`，反向傳播快很多（58×90 → 928×1440 每通道約 0.8 ms → 幾乎不花時間） |
 | `rmvaes/detector_input.py` | ROD 偵測器的輸入（#103）：`half_rgb_dn`（每個 2×2 格一個 RGB 像素，DN）、`encode_sqrt`（16-bit PNG 存 `round(16·√DN)`，誤差約雜訊的 1.6%）、`detector_input`（GPU 上解碼成線性值，再做基準的固定轉換 `linear` 或 `log`；解碼要用 FP32） |
 | `rmvaes/encoding.py` | LOD `RAW_dark` 的 LibRaw 色調曲線（`decode()` 還原成線性值） |
 | `rmvaes/noise.py` | 單張影像的 Poisson-Gaussian 雜訊估計（純函式，逐通道 `(a, b)`；numpy 參考實作；`statistic="mad"`、`stride` 是管線便宜估計的參考） |
