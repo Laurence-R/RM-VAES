@@ -1,0 +1,19 @@
+{
+  "detector": "2026-12-15-detector-rod-linear",
+  "weights": "E:\\RM-VAES\\runs\\2026-12-15-detector-rod-linear\\train\\weights\\best.pt",
+  "data": "F:\\datasets\\ROD-det\\rgb\\data.yaml",
+  "conf": 0.25,
+  "val": {
+    "split": "val",
+    "imgsz": 1440,
+    "batch": 8,
+    "workers": 4
+  },
+  "ultralytics": {
+    "version": "8.4.218",
+    "path": "E:\\ultralytics",
+    "commit": "89b933d9adcdc4a0bd6d9732dba6cb48856d5b1f",
+    "dirty": false
+  },
+  "input": "linear"
+}

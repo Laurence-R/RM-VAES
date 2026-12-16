@@ -11,6 +11,11 @@ recall, and F1 are read from the same validation's per-class confidence curves
 at ``--conf`` (0.25, Ultralytics' prediction default), instead of the
 confidence of best mean F1 that Ultralytics reports, which differs between
 detectors. F1 is the harmonic mean of the class-mean precision and recall.
+
+ROD detectors (#103) are validated with the input transform they were trained
+with (``input`` in the detector run's config), on all val frames and, when the
+dataset has them, on day and night frames separately (``val-day``,
+``val-night``).
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ import json
 from pathlib import Path
 
 import yaml
-from train_detector import fork_state
+from train_detector import fork_state, input_classes, subset_yamls
 
 from rmvaes.eval.metrics import rates_at_confidence
 from rmvaes.experiment import start_run
@@ -85,28 +90,33 @@ def main() -> None:
            "val": val_args, "ultralytics": fork}
     name = args.name or default_name(detector)
 
+    _, validator = input_classes(trained.get("input"))
+    cfg["input"] = trained.get("input")
+
     with start_run(name=name, experiment="detector-eval", config=cfg, runs_dir=args.runs_dir,
                    files={"weights": weights, "data": data_yaml}) as run:
-        metrics = YOLO(str(weights)).val(data=str(data_yaml), **val_args, project=str(run.path), name="val",
-                                         exist_ok=True, plots=True)
-        box = metrics.box
-        rates = rates_at_confidence(box.px, box.p_curve, box.r_curve, args.conf)
-        overall = {"map50": float(box.map50), "map50_95": float(box.map), "precision": rates["precision"],
-                   "recall": rates["recall"], "f1": rates["f1"]}
-        per_class = {}
-        for i, c in enumerate(box.ap_class_index):
-            precision, recall, f1 = rates["per_class"][i]
-            per_class[names[int(c)]] = {"ap50": float(box.ap50[i]), "ap50_95": float(box.ap[i]),
-                                        "precision": precision, "recall": recall, "f1": f1}
-        run.log_metrics("val", overall=overall, per_class=per_class)
-
-        print(f"{detector.name}：mAP50 {overall['map50']:.4f}，mAP50-95 {overall['map50_95']:.4f}；"
-              f"信心 {args.conf}：P {overall['precision']:.4f}，R {overall['recall']:.4f}，F1 {overall['f1']:.4f}")
+        for split, data_file in subset_yamls(data_yaml).items():
+            metrics = YOLO(str(weights)).val(validator=validator, data=str(data_file), **val_args,
+                                             project=str(run.path), name=split, exist_ok=True, plots=True)
+            box = metrics.box
+            rates = rates_at_confidence(box.px, box.p_curve, box.r_curve, args.conf)
+            overall = {"map50": float(box.map50), "map50_95": float(box.map), "precision": rates["precision"],
+                       "recall": rates["recall"], "f1": rates["f1"]}
+            per_class = {}
+            for i, c in enumerate(box.ap_class_index):
+                precision, recall, f1 = rates["per_class"][i]
+                per_class[names[int(c)]] = {"ap50": float(box.ap50[i]), "ap50_95": float(box.ap[i]),
+                                            "precision": precision, "recall": recall, "f1": f1}
+            run.log_metrics(split, overall=overall, per_class=per_class)
+            print(f"{detector.name} {split}：mAP50 {overall['map50']:.4f}，mAP50-95 {overall['map50_95']:.4f}；"
+                  f"信心 {args.conf}：P {overall['precision']:.4f}，R {overall['recall']:.4f}，F1 {overall['f1']:.4f}")
+            if split == "val":
+                checked = overall
         trained_metrics = detector / "metrics.json"
         if trained_metrics.is_file():
             before = json.loads(trained_metrics.read_text(encoding="utf-8")).get("val", {}).get("overall", {})
             for key in ("map50", "map50_95"):
-                if key in before and abs(before[key] - overall[key]) > 1e-6:
+                if key in before and abs(before[key] - checked[key]) > 1e-6:
                     print(f"注意：{key} 和訓練時記錄的 {before[key]:.6f} 不同")
 
 

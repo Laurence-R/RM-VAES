@@ -1,0 +1,19 @@
+{
+  "val": {
+    "overall": {
+      "upload_p50_ms": 1.8721920251846313,
+      "upload_p99_ms": 2.024979612827301,
+      "upload_mean_ms": 1.8826778869628906,
+      "preprocess_p50_ms": 0.4100480079650879,
+      "preprocess_p99_ms": 0.45149502843618394,
+      "preprocess_mean_ms": 0.4107702401280403,
+      "detector_p50_ms": 1.6041919589042664,
+      "detector_p99_ms": 1.6159027457237243,
+      "detector_mean_ms": 1.6047997660636901,
+      "total_p50_ms": 3.8879039734601974,
+      "total_p99_ms": 4.061296659111976,
+      "total_mean_ms": 3.898247893154621
+    },
+    "per_class": {}
+  }
+}

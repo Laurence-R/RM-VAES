@@ -1,0 +1,12 @@
+{
+  "commit": "214fd8ad21b4d1574262bd437606aae96f29c679",
+  "branch": "feat/103-rod-baseline",
+  "dirty": false,
+  "untracked": [
+    "runs/2026-12-16-latency-rod-linear/config.json",
+    "runs/2026-12-16-latency-rod-linear/environment.json",
+    "runs/2026-12-16-latency-rod-linear/git.json",
+    "runs/2026-12-16-latency-rod-linear/metrics.json",
+    "runs/2026-12-16-latency-rod-linear/run.json"
+  ]
+}

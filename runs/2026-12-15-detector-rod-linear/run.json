@@ -1,0 +1,29 @@
+{
+  "name": "2026-12-15-detector-rod-linear",
+  "experiment": "detector",
+  "status": "finished",
+  "started_at": "2026-12-15T20:55:15+08:00",
+  "finished_at": "2026-12-16T03:47:49+08:00",
+  "duration_s": 24754.1,
+  "argv": [
+    "scripts/train_detector.py",
+    "--data",
+    "F:/datasets/ROD-det/rgb/data.yaml",
+    "--name",
+    "detector-rod-linear",
+    "--input",
+    "linear",
+    "--epochs",
+    "100",
+    "--imgsz",
+    "1440",
+    "--batch",
+    "8",
+    "--workers",
+    "4",
+    "--runs-dir",
+    "E:/RM-VAES/runs"
+  ],
+  "tags": {},
+  "error": null
+}

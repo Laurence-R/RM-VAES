@@ -1,0 +1,17 @@
+{
+  "name": "2026-12-16-latency-rod-log",
+  "experiment": "detector-latency",
+  "status": "finished",
+  "started_at": "2026-12-16T18:05:18+08:00",
+  "finished_at": "2026-12-16T18:09:37+08:00",
+  "duration_s": 258.4,
+  "argv": [
+    "scripts/benchmark_detector.py",
+    "--detector",
+    "runs/2026-12-16-detector-rod-log",
+    "--data-root",
+    "E:/datasets"
+  ],
+  "tags": {},
+  "error": null
+}

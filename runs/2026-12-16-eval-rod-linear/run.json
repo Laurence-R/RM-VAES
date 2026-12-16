@@ -1,0 +1,21 @@
+{
+  "name": "2026-12-16-eval-rod-linear",
+  "experiment": "detector-eval",
+  "status": "finished",
+  "started_at": "2026-12-16T03:47:56+08:00",
+  "finished_at": "2026-12-16T03:50:18+08:00",
+  "duration_s": 142.7,
+  "argv": [
+    "scripts/eval_detector.py",
+    "--detector",
+    "E:/RM-VAES/runs/2026-12-15-detector-rod-linear",
+    "--name",
+    "eval-rod-linear",
+    "--workers",
+    "4",
+    "--runs-dir",
+    "E:/RM-VAES/runs"
+  ],
+  "tags": {},
+  "error": null
+}

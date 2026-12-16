@@ -1,0 +1,21 @@
+{
+  "name": "2026-12-15-detection-data-rod-rgb",
+  "experiment": "detection-data",
+  "status": "finished",
+  "started_at": "2026-12-15T19:29:22+08:00",
+  "finished_at": "2026-12-15T19:54:24+08:00",
+  "duration_s": 1502.0,
+  "argv": [
+    "scripts/make_rod_detection_data.py",
+    "--data-root",
+    "E:/datasets",
+    "--out",
+    "F:/datasets/ROD-det/rgb",
+    "--name",
+    "detection-data-rod-rgb",
+    "--processes",
+    "8"
+  ],
+  "tags": {},
+  "error": null
+}

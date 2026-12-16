@@ -1,0 +1,27 @@
+{
+  "commit": "21d070923803b25737e1af83ebf5ff3b19147dcb",
+  "branch": "feat/103-rod-baseline",
+  "dirty": false,
+  "untracked": [
+    "runs/2026-12-15-detector-rod-linear/config.json",
+    "runs/2026-12-15-detector-rod-linear/environment.json",
+    "runs/2026-12-15-detector-rod-linear/git.json",
+    "runs/2026-12-15-detector-rod-linear/metrics.json",
+    "runs/2026-12-15-detector-rod-linear/run.json",
+    "runs/2026-12-16-detector-rod-log/config.json",
+    "runs/2026-12-16-detector-rod-log/environment.json",
+    "runs/2026-12-16-detector-rod-log/git.json",
+    "runs/2026-12-16-detector-rod-log/metrics.json",
+    "runs/2026-12-16-detector-rod-log/run.json",
+    "runs/2026-12-16-eval-rod-linear/config.json",
+    "runs/2026-12-16-eval-rod-linear/environment.json",
+    "runs/2026-12-16-eval-rod-linear/git.json",
+    "runs/2026-12-16-eval-rod-linear/metrics.json",
+    "runs/2026-12-16-eval-rod-linear/run.json",
+    "runs/2026-12-16-eval-rod-log/config.json",
+    "runs/2026-12-16-eval-rod-log/environment.json",
+    "runs/2026-12-16-eval-rod-log/git.json",
+    "runs/2026-12-16-eval-rod-log/metrics.json",
+    "runs/2026-12-16-eval-rod-log/run.json"
+  ]
+}
