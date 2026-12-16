@@ -1,0 +1,17 @@
+{
+  "name": "2026-12-16-latency-rod-linear",
+  "experiment": "detector-latency",
+  "status": "finished",
+  "started_at": "2026-12-16T17:56:10+08:00",
+  "finished_at": "2026-12-16T18:00:40+08:00",
+  "duration_s": 269.8,
+  "argv": [
+    "scripts/benchmark_detector.py",
+    "--detector",
+    "runs/2026-12-15-detector-rod-linear",
+    "--data-root",
+    "E:/datasets"
+  ],
+  "tags": {},
+  "error": null
+}

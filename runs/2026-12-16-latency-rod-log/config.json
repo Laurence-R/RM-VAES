@@ -1,0 +1,21 @@
+{
+  "detector": "2026-12-16-detector-rod-log",
+  "weights": "E:\\RM-VAES\\runs\\2026-12-16-detector-rod-log\\train\\weights\\best.pt",
+  "input": "log",
+  "imgsz": [
+    928,
+    1440
+  ],
+  "batch": 1,
+  "precision": "fp16",
+  "frames": 100,
+  "repeats": 5,
+  "warmup": 50,
+  "gpu": "NVIDIA GeForce RTX 3080",
+  "ultralytics": {
+    "version": "8.4.218",
+    "path": "E:\\ultralytics",
+    "commit": "89b933d9adcdc4a0bd6d9732dba6cb48856d5b1f",
+    "dirty": false
+  }
+}
