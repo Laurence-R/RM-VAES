@@ -92,3 +92,19 @@ def test_cpu_and_gpu_agree_with_autocast():
         gpu = model(x.cuda())
     assert gpu.dtype == torch.float32
     assert torch.allclose(gpu.cpu(), cpu, atol=1e-4)
+
+
+def test_checkpointing_gives_the_same_output_and_gradients():
+    x = _codes()
+    grads = []
+    for checkpointed in (True, False):
+        torch.manual_seed(0)
+        pre = RodPreprocessor(predict=True, checkpointed=checkpointed).train()
+        torch.nn.init.normal_(pre.predictor.head.weight, std=0.1)
+        pre.tone.theta.data = torch.linspace(-1, 1, pre.tone.segments)
+        out = pre(x)
+        (out * torch.linspace(0, 1, out.numel()).view_as(out)).sum().backward()
+        grads.append((out.detach(), [p.grad.clone() for p in pre.parameters()]))
+    (out_a, grad_a), (out_b, grad_b) = grads
+    assert torch.equal(out_a, out_b)
+    assert all(torch.allclose(a, b, rtol=1e-5, atol=1e-7) for a, b in zip(grad_a, grad_b, strict=True))

@@ -16,6 +16,10 @@ denoised frame.
 Everything runs in FP32 with autocast off, also in a model converted to FP16
 (the validator does that under AMP); the output is cast back to the input's
 dtype for the detector.
+
+In training the chain is checkpointed: at 1440 x 1440 its intermediates take
+about 0.5 GiB per frame, which would not leave room for batch 8 on a 10 GB
+GPU. The backward pass runs the forward once more instead (same values).
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 from rmvaes.config import PREDICTOR_STRIDE, PREDICTOR_WIDTH, TONE_SEGMENTS
 from rmvaes.detector_input import decode_sqrt
@@ -95,13 +100,16 @@ class RodPreprocessor(nn.Module):
 
     Args:
         predict: Add a :class:`ParamPredictor`; otherwise only the global parameters are learned.
+        checkpointed: Recompute the chain in the backward pass instead of keeping its
+            intermediates (only in training mode with gradients on).
     """
 
     in_channels = BAYER_PLANES
     out_channels = 3
 
-    def __init__(self, predict: bool = False) -> None:
+    def __init__(self, predict: bool = False, checkpointed: bool = True) -> None:
         super().__init__()
+        self.checkpointed = checkpointed
         self.denoise = RawDenoiser()
         self.tone = ToneCurve()
         self.predictor = ParamPredictor(out_channels=1 + self.tone.segments) if predict else None
@@ -120,11 +128,25 @@ class RodPreprocessor(nn.Module):
         """
         if x.dim() != 4 or x.shape[1] != self.in_channels:
             raise ValueError(f"輸入要是 (N, {self.in_channels}, H, W) 的 Bayer 平面，收到 {tuple(x.shape)}")
+        if self.checkpointed and self.training and torch.is_grad_enabled():
+            image = checkpoint(self._chain, x, use_reentrant=False)
+        else:
+            image = self._chain(x)
+        return image.to(x.dtype)
+
+    def _chain(self, x: torch.Tensor) -> torch.Tensor:
+        """Decode, denoise, ``half_rgb`` and tone-map in FP32 with autocast off.
+
+        Args:
+            x: PNG codes divided by 65535, shape ``(N, 4, H, W)``.
+
+        Returns:
+            image: Shape ``(N, 3, H, W)``, in ``[0, 1]``, FP32 or wider.
+        """
         with torch.autocast(x.device.type, enabled=False):
             dn = decode_sqrt(x)
             log_map = theta_map = None
             if self.predictor is not None:
                 maps = self.predictor(log_encode(dn))
                 log_map, theta_map = maps[:, :1], maps[:, 1:]
-            image = self.tone(half_rgb(self.denoise(dn, log_map)), theta_map)
-        return image.to(x.dtype)
+            return self.tone(half_rgb(self.denoise(dn, log_map)), theta_map)
