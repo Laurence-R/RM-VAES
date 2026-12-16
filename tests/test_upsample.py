@@ -27,3 +27,12 @@ def test_gradient_matches_interpolate():
     x.grad = None
     (F.interpolate(x, size=(13, 17), mode="bilinear", align_corners=False) * w).sum().backward()
     assert torch.allclose(ours, x.grad)
+
+
+def test_matrix_first_built_in_inference_mode_still_trains():
+    # A validation pass under inference_mode may build the cached matrix first.
+    with torch.inference_mode():
+        resize_bilinear(torch.zeros(1, 1, 3, 5), (31, 37))
+    x = torch.randn((1, 1, 3, 5), requires_grad=True)
+    resize_bilinear(x, (31, 37)).sum().backward()
+    assert x.grad is not None

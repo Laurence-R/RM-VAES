@@ -121,7 +121,7 @@ class ToneCurve(nn.Module):
             theta_map: Optional offset of ``theta``, shape ``(N, K, h, w)``.
 
         Returns:
-            y: Same shape, in ``[0, 1]``, in the dtype of the module's parameters.
+            y: Same shape, in ``[0, 1]``, in the dtype of the module's parameters; autocast is off inside.
 
         Raises:
             ValueError: ``dn`` is not 4-D, has too many channels, or the batch sizes differ.
@@ -130,5 +130,7 @@ class ToneCurve(nn.Module):
             raise ValueError(f"輸入的形狀要是 (N, C, H, W) 且 C ≤ {self.segments + 1}，收到 {tuple(dn.shape)}")
         if theta_map is not None and theta_map.shape[0] != dn.shape[0]:
             raise ValueError(f"θ 圖有 {theta_map.shape[0]} 張，輸入有 {dn.shape[0]} 張")
-        u = log_encode(dn.to(self.theta.dtype))
-        return apply_curve(u, self.knots(tuple(dn.shape[-2:]), theta_map)).clamp(0.0, 1.0)
+        # DN up to 2**24 and the knots' upsampling stay in FP32 when the detector trains with autocast.
+        with torch.autocast(dn.device.type, enabled=False):
+            u = log_encode(dn.to(self.theta.dtype))
+            return apply_curve(u, self.knots(tuple(dn.shape[-2:]), theta_map)).clamp(0.0, 1.0)

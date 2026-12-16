@@ -110,7 +110,7 @@ class RawDenoiser(nn.Module):
             log_map: Optional log-offset of ``lambda``, shape ``(N, 1, h, w)``.
 
         Returns:
-            denoised: Same shape, in the dtype of the module's parameters.
+            denoised: Same shape, in the dtype of the module's parameters; autocast is off inside.
 
         Raises:
             ValueError: ``planes`` is not 4-D, or the batch sizes differ.
@@ -119,5 +119,7 @@ class RawDenoiser(nn.Module):
             raise ValueError(f"輸入的形狀要是 (N, C, H, W)，收到 {tuple(planes.shape)}")
         if log_map is not None and log_map.shape[0] != planes.shape[0]:
             raise ValueError(f"λ 圖有 {log_map.shape[0]} 張，輸入有 {planes.shape[0]} 張")
-        lam = self.lambda_map(tuple(planes.shape[-2:]), log_map)
-        return relative_guided_filter(planes.to(self.log_lambda.dtype), lam, self.radius)
+        # The window variance needs FP32 even when the detector trains with autocast.
+        with torch.autocast(planes.device.type, enabled=False):
+            lam = self.lambda_map(tuple(planes.shape[-2:]), log_map)
+            return relative_guided_filter(planes.to(self.log_lambda.dtype), lam, self.radius)

@@ -149,3 +149,23 @@ def test_cpu_and_gpu_agree():
     cpu = model(dn, theta_map)
     gpu = model.cuda()(dn.cuda(), theta_map.cuda()).cpu()
     assert torch.allclose(gpu, cpu, atol=1e-5)
+
+
+@pytest.mark.gpu
+def test_autocast_does_not_lower_precision():
+    if not torch.cuda.is_available():
+        pytest.skip("需要 CUDA")
+    from rmvaes.raw_denoise import RawDenoiser
+
+    g = torch.Generator().manual_seed(6)
+    dn = (torch.rand((1, 3, 64, 96), generator=g) ** 4 * FULL_SCALE).cuda()
+    planes = (torch.rand((1, 4, 64, 96), generator=g) ** 4 * FULL_SCALE).cuda()
+    tone, denoiser = ToneCurve().cuda(), RawDenoiser().cuda()
+    theta_map = torch.randn((1, K, 4, 6), generator=g).cuda()
+    log_map = torch.randn((1, 1, 4, 6), generator=g).cuda()
+    plain = tone(dn, theta_map), denoiser(planes, log_map)
+    with torch.autocast("cuda", dtype=torch.float16):
+        mixed = tone(dn, theta_map), denoiser(planes, log_map)
+    for a, b in zip(plain, mixed, strict=True):
+        assert b.dtype == torch.float32
+        assert torch.equal(a, b)

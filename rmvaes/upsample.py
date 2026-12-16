@@ -30,16 +30,26 @@ def bilinear_matrix(out_size: int, in_size: int, dtype: torch.dtype = torch.floa
     """
     key = (out_size, in_size, dtype, torch.device(device))
     if key not in _CACHE:
-        src = ((torch.arange(out_size, dtype=torch.float64) + 0.5) * (in_size / out_size) - 0.5).clamp_min(0)
-        low = src.floor().long().clamp(max=in_size - 1)
-        high = (low + 1).clamp(max=in_size - 1)
-        frac = src - low
-        weights = torch.zeros(out_size, in_size, dtype=torch.float64)
-        rows = torch.arange(out_size)
-        weights.index_put_((rows, low), 1 - frac, accumulate=True)
-        weights.index_put_((rows, high), frac, accumulate=True)
-        _CACHE[key] = weights.to(dtype=dtype, device=device)
+        _CACHE[key] = _build_matrix(out_size, in_size, dtype, torch.device(device))
     return _CACHE[key]
+
+
+# Built outside inference mode: a matrix first needed by a validation pass under
+# ``torch.inference_mode`` would otherwise be an inference tensor, which training
+# cannot save for its backward pass.
+@torch.inference_mode(False)
+@torch.no_grad()
+def _build_matrix(out_size: int, in_size: int, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+    """Uncached :func:`bilinear_matrix`."""
+    src = ((torch.arange(out_size, dtype=torch.float64) + 0.5) * (in_size / out_size) - 0.5).clamp_min(0)
+    low = src.floor().long().clamp(max=in_size - 1)
+    high = (low + 1).clamp(max=in_size - 1)
+    frac = src - low
+    weights = torch.zeros(out_size, in_size, dtype=torch.float64)
+    rows = torch.arange(out_size)
+    weights.index_put_((rows, low), 1 - frac, accumulate=True)
+    weights.index_put_((rows, high), frac, accumulate=True)
+    return weights.to(dtype=dtype, device=device)
 
 
 def resize_bilinear(x: torch.Tensor, size: tuple[int, int]) -> torch.Tensor:
