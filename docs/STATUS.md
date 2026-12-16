@@ -29,7 +29,7 @@
   3. #102 IMX490 的雜訊量測
   4. #103 基準偵測器（結果見實驗數字）
   5. #108 可微分的降噪模組（線性域 guided filter，ε = λ × 平均亮度）、#109 可微分的參數化色調曲線模組（固定的 log 加 8 段單調折線，θ 參數圖）
-  6. #110 參數預測網路與端到端聯合訓練（依賴 #103、#108、#109）。整個架構做完才開始訓練；降噪與色調曲線的形式以偵測結果判斷。訓練用 `--aug noise-safe`、YOLO26s、前處理之後縮到 960、batch 8（決策紀錄 2026-12-17，#125），四組：`linear`、`log` 基準重訓，`--pre fixed`、`--pre predict`
+  6. #110 參數預測網路與端到端聯合訓練（依賴 #103、#108、#109）。整個架構做完才開始訓練；降噪與色調曲線的形式以偵測結果判斷。訓練用 `--aug noise-safe`、YOLO26s、前處理之後縮到 960、batch 6（決策紀錄 2026-12-17，#125、#132），四組：`linear`、`log` 基準重訓，`--pre fixed`、`--pre predict`
 
   ROD 的原始 RAW 在另一台 RTX 3080 上，開發與訓練也在那台做。
 - #98 文獻調查（#99 的 sub-issue）：方法的部分照樣適用；第一版設計已定（決策紀錄 2026-12-15），還要補各方法在 ROD 上的數字，以及 #109 和 Dark-ISP 的比較。
@@ -97,6 +97,7 @@
 | 960 | 12 | 7.77 / 11.63 | 4,670 | 換到系統記憶體 |
 | 960 | 16 | 10.32 / 15.46 | 10,500 | 換到系統記憶體 |
 
+- 上表低估了真實訓練（#132）：用 `train_detector.py --pre predict` 在完整的四通道資料上量，batch 8 保留 10.9 GB、每步 1.3 秒（換到系統記憶體）；batch 6 8.05 GB、0.35 秒；batch 4 5.63 GB、0.23 秒。真實的 mosaic 框比較多，標籤分配的記憶體跟著變大。
 - 縮小本身很便宜：(8, 3, 1440, 1440) → 960 的雙線性 antialias 前向加反向 3.57 ms（不 antialias 2.61 ms、area 3.37 ms）；推論每張 0.11 ms。
 - 讀檔：mosaic 每個訓練樣本要讀 4 張 16-bit PNG，1 個 worker 每個樣本約 124 ms，一個 epoch 約 29 分鐘；4 個 worker 約 7 分鐘，是每個 epoch 的下限。
 - 框的換算：用 #103 的 `log` 權重（1440 訓練）在 ROD rgb val 上，原尺寸 mAP50-95 0.4557；縮到 2/3 並把預測框放大回去 0.3643；縮了不換算 0.0000。換算是對的；0.36 只反映權重沒看過這個尺度，不是 960 訓練後的成績。
@@ -221,6 +222,7 @@ HBD 暗區分割、新管線延遲、物體保護、HBD 偵測器、消融、Ots
 
 | 日期 | 決策 | 理由 |
 | --- | --- | --- |
+| 2026-12-17 | **#110 的四組正式訓練改用 batch 6**（#132，取代同日 #125 的 batch 8）：`train_detector.py` 的預設一起改，其他設定不變 | #125 的探測是隨機輸入、每張 20 個框；正式訓練一開始（`--pre predict`，真實資料）batch 8 保留顯存就到 10.9 GB、換到系統記憶體，每步 1.3 秒，每個 epoch 約 38 分鐘。真實的 mosaic 框比較多，YOLO 的標籤分配張量跟著框數變大。用完整的 trainer 與資料重量：batch 6 保留 8.05 GB、每步 0.35 秒（每個 epoch 只算訓練約 13.6 分鐘），batch 4 5.63 GB、0.23 秒（約 13.3 分鐘），batch 6 是放得下的最大值。四組要同一套設定（必須遵守第 2 條），所以基準也用 6。每個 epoch 含驗證估約 15 分鐘，四組各最多 100 個 epoch 約 4 天 |
 | 2026-12-17 | **repo 只留 ROD 的程式**（#124）：刪掉 LOD 與 IMP2026 的模組、腳本、測試、SCI submodule、分割權重、`lod.json` 與 42 個 LOD 的 run 紀錄，完整內容在 tag `imp2026-lod`；IMP2026 的論文版本在 `rmvaes-imp2026`（#127）。`train_detector.py` 只收 ROD 資料（`--input` 與 `--pre` 擇一），預設改成 #110 的設定（YOLO26s、`--imgsz 1440`、`--detector-size 960`、batch 8、4 個 worker、`--aug noise-safe`），拿掉 `--screen-epoch`。CLAUDE.md 必須遵守第 1、2 條改成前處理的輸出比對與「正式成績只比同一套設定」。驗證：RodPreprocessor（fixed、predict，CPU、GPU）與 guided filter 在固定輸入上的輸出和清理前逐位元相同 | 舊管線的程式占 repo 大半，`rmvaes/__init__.py` 一載入就 import 舊管線，必須遵守第 1、2 條也只針對舊管線；論文版本已能獨立執行，LOD 的資料又不是原始 RAW，留著只會混淆 |
 | 2026-12-17 | **IMP2026 的 L-R 管線抽成獨立的私有 repo `Laurence-R/rmvaes-imp2026`**（#127，使用者決定，只要資料夾批次處理）：從 `43d9b42`（#43 換成 HBD 管線前最後一個 main）取出雙 stream 管線、`run_pipeline`、`benchmark`、`export_engine`、`regression` 與分割權重，套件改名 `imp2026`，依賴版本和這裡的 `uv.lock` 相同。驗證（RTX 3080，同一個 engine）：`regression.py` 的 9 組輸出和 `43d9b42` 最大差 0，單張輸出也和這裡的 `rmvaes.methods.imp2026_lr` 相同；延遲 P50 / P99 13.9 / 14.4 ms，`43d9b42` 在同環境 13.7 / 14.5 ms（論文 12.3 ms 的差距來自套件版本） | #124 要刪掉 LOD 與 IMP2026 的程式，論文版本仍要能用。tag `imp2026-lod` 只能取回整個 LOD 時期的 repo；獨立 repo 只有論文管線，不背 ROD 的程式，ROD 這邊也不必再背 kornia、8-bit 分割與 TensorRT engine 的程式 |
 | 2026-12-17 | **#110 起的偵測器改用 YOLO26s，前處理之後縮到 960 再進偵測器**（使用者決定 s 與 960，batch 依量測選 8）：`--model yolo26s.yaml --imgsz 1440 --detector-size 960 --batch 8 --workers 4`。<br>• 前處理照樣在 1440 × 928 的完整解析度做，色調曲線之後才用雙線性（antialias）縮成 2/3，右下補 0 到 32 的倍數（val 的 1472 × 960 → 內容 981 × 640，補成 992 × 640），原點不動；驗證時把預測框放大回 loader 的座標再算 mAP。<br>• `linear`、`log` 基準也縮到 960（`DetectorResize`），比較才公平。<br>• `--imgsz` 不改：改了的話 loader 會先把 Bayer 平面縮小，雜訊被平均掉（同 noise-safe 的理由） | 時間：YOLO26m 在 1440 只放得下 batch 2，只算訓練步每個 epoch 約 23 分鐘；YOLO26s 在 1440 batch 4 約 13 分鐘；縮到 960 後 batch 8 約 8 分鐘（實驗數字）。讀檔用 4 個 worker 約 7 分鐘，兩者重疊，加上驗證估每個 epoch 約 10 分鐘，四組各 100 epoch 約 2.7 天。batch 10 保留 9.90 GiB、每步變成兩倍，已經開始換到系統記憶體；batch 12 每步 4.7 秒。代價是小物體：val 的 16,895 個框有 46% 在 1440 時邊長（√面積）不到 32 px，行人中位數 20 px，縮到 960 後約 13 px。YOLO26m、不縮小與縮放抖動之後再當消融 |
