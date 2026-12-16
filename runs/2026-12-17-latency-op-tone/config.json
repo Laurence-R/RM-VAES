@@ -1,0 +1,19 @@
+{
+  "op": "tone",
+  "shape": [
+    1,
+    3,
+    928,
+    1440
+  ],
+  "map_shape": [
+    1,
+    8,
+    58,
+    90
+  ],
+  "precision": "fp32",
+  "repeats": 500,
+  "warmup": 50,
+  "gpu": "NVIDIA GeForce RTX 3080"
+}
