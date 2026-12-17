@@ -39,7 +39,7 @@ ROD RAW（24-bit RGGB）→ Bayer 四平面（R、Gr、Gb、B，1440×928，線�
 3. **色調曲線（#109）。** 先用固定的 log 把 24-bit 壓到 [0, 1]，再接 8 段等寬的單調折線，第 i 段斜率 = 8·softmax(θ)ᵢ。曲線一定單調、端點不變；θ = 0 就是 `log` 基準。R、G、B 共用同一條曲線。
 4. **參數預測網路（#110、#121）。** `--pre predict` 時，一個 5,538 個參數的小網路看 1/16 解析度的影像，輸出 58×90 的 log λ 圖與 θ 圖，加在全域參數上；最後一層初始化為 0，訓練從全域參數出發。`--pre fixed` 只學全域的 λ 與 θ。
 5. **偵測器。** 前處理接在 YOLO 前面當 `model.pre`（ultralytics-hbd fork 的 hook），只用偵測 loss 端到端一起訓練。前處理在 1440×928 的完整解析度做完，才縮到 960 給 YOLO26s（#125）。
-6. **訓練。** 只用不改變雜訊的增強（水平翻轉與 mosaic，整數位移，STATUS 決策紀錄 2026-12-17），batch 6，最多 100 個 epoch，在 val 上選 epoch。
+6. **訓練。** 只用不改變雜訊的增強（水平翻轉與 mosaic，整數位移，STATUS 決策紀錄 2026-12-17），batch 6，MuSGD（lr 0.01），四組都跑滿 100 個 epoch、不提前停止，填充值 0，在 val 上選 epoch（完整設定見 #134）。
 
 即時標準是 RTX 3080、batch 1、端到端每幀 P99 ≤ 33 ms。整段前處理加預測網路在 1440×928 上 P99 4.93 ms（FP32，`scripts/benchmark_operators.py`）；YOLO26s 在 960 與端到端的延遲還沒量。
 
@@ -52,7 +52,7 @@ ROD RAW（24-bit RGGB）→ Bayer 四平面（R、Gr、Gb、B，1440×928，線�
 | `linear`（DN / (2²⁴ − 1)） | 0.538 | 0.333 | 0.717 | 0.472 | 0.570 |
 | `log`（log(1 + DN/64) 正規化） | 0.687 | 0.456 | 0.733 | 0.638 | 0.682 |
 
-接著用同一套設定（YOLO26s、960、noise-safe 增強、batch 6）比四組：`linear`、`log` 基準重訓，以及 `--pre fixed`、`--pre predict`。數字、日夜分開的結果與決策紀錄都在 [`docs/STATUS.md`](docs/STATUS.md)。
+接著用同一套設定（YOLO26s、960、noise-safe 增強、batch 6、MuSGD、100 個 epoch，#134）比四組：`linear`、`log` 基準重訓，以及 `--pre fixed`、`--pre predict`。數字、日夜分開的結果與決策紀錄都在 [`docs/STATUS.md`](docs/STATUS.md)。
 
 ## 儲存庫結構
 
@@ -88,7 +88,7 @@ uv run python scripts/make_splits.py verify --data-root <資料根目錄> --data
 # 產生偵測資料（四通道與三通道）
 uv run python scripts/make_rod_detection_data.py --data-root <資料根目錄> --out <輸出>/bayer --layout bayer
 uv run python scripts/make_rod_detection_data.py --data-root <資料根目錄> --out <輸出>/rgb --layout rgb
-# 訓練（預設 YOLO26s、1440 讀資料、960 給偵測器、batch 6、noise-safe 增強）
+# 訓練（預設就是 #134 的正式設定：YOLO26s、1440 讀資料、960 給偵測器、batch 6、noise-safe 增強、MuSGD、100 個 epoch 不提前停止、填充 0）
 PYTHONPATH="../ultralytics;." YOLO_OFFLINE=1 uv run python scripts/train_detector.py \
     --data <輸出>/bayer/data.yaml --pre predict --name detector-rod-pre-predict
 # 評估、延遲

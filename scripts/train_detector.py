@@ -3,12 +3,14 @@
     PYTHONPATH=../ultralytics uv run python scripts/train_detector.py \\
         --data F:/datasets/ROD-det/bayer/data.yaml --pre predict --name detector-rod-pre-predict
 
-The defaults are the recipe of #110 (STATUS decisions 2026-12-17): YOLO26s,
-100 epochs, patience 15, loading at 1440, the detector's input shrunk to 960
-after the preprocessing, batch 6, four DataLoader workers, noise-safe
-augmentation (horizontal flip and mosaic, no HSV), the optimizer left to
-Ultralytics. The epoch is chosen on ``val`` and the best weights are evaluated
-once more on ``val``; ``test`` is not touched.
+The defaults are the recipe of #110, fixed in #134 (STATUS decisions
+2026-12-17): YOLO26s from scratch, all 100 epochs without early stopping,
+loading at 1440, the detector's input shrunk to 960 after the preprocessing,
+batch 6, four DataLoader workers, noise-safe augmentation (horizontal flip and
+mosaic, no HSV), the optimizer and schedule of :data:`RECIPE`, borders filled
+with 0. The four official runs differ only in ``--data`` and ``--input`` /
+``--pre`` (CLAUDE.md rule 2). The epoch is chosen on ``val`` and the best
+weights are evaluated once more on ``val``; ``test`` is not touched.
 
 The project's own ``ultralytics`` (PyPI) reads 16-bit images as 8 bits, so
 training runs on the ultralytics-hbd fork, put ahead of the installed package
@@ -28,9 +30,12 @@ on the four-plane dataset (``make_rod_detection_data.py --layout bayer``) with
 :class:`rmvaes.preprocess.RodPreprocessor` attached as ``model.pre`` (needs the
 fork's ``pre`` hook, #118): denoising, ``half_rgb`` and the tone curve train with
 the detector and are saved in its weights. The detector itself is built for
-three channels, the model's input stays four. Borders of mosaic, affine and
-letterbox are filled with 0 (``pad_value``, #119) unless ``--pad-value`` says
-otherwise: the default 114 gray is about 3.35M DN in this coding.
+three channels, the model's input stays four.
+
+Borders of mosaic, affine and letterbox are filled with 0 (``pad_value``, #119)
+for every input since #134, unless ``--pad-value`` says otherwise: the fork's
+default 114 gray is about 3.35M DN in the square-root coding, so ``--input``
+runs used to see bright gray borders where ``--pre`` runs saw black.
 
 ``--detector-size 960`` (#125) keeps loading and preprocessing at ``--imgsz``
 and shrinks only the detector's input, inside the model after the
@@ -61,6 +66,24 @@ from rmvaes.paths import REPO_ROOT
 PRE_MODES = ("fixed", "predict")
 """``--pre`` choices: global parameters only, or with the parameter predictor (#121)."""
 
+RECIPE = {
+    "optimizer": "MuSGD", "lr0": 0.01, "momentum": 0.9, "warmup_bias_lr": 0.0,
+    "lrf": 0.01, "cos_lr": False, "warmup_epochs": 3.0, "warmup_momentum": 0.8,
+    "weight_decay": 0.0005, "nbs": 64, "close_mosaic": 10, "amp": True,
+    "mixup": 0.0, "cutmix": 0.0, "copy_paste": 0.0,
+}
+"""Optimizer, schedule and the rest of the training recipe (#134), spelled out.
+
+The optimizer and its lr and momentum are what the fork's ``auto`` picked for
+#110 (MuSGD once ``ceil(images / max(batch, nbs)) * epochs`` passes 10,000,
+otherwise AdamW with an lr from the class count); they are fixed here so that a
+different epoch count or dataset size cannot switch the optimizer. The other
+values are the fork's defaults, written out so that a fork update cannot change
+them unnoticed. The learnable preprocessing (``--pre``) shares this optimizer:
+``log_lambda`` and ``theta`` sit in the weight-decay group, which pulls them
+towards their initial values (λ = 1, the ``log`` curve); the predictor's
+convolutions go to Muon like the detector's."""
+
 AUGMENTATIONS = {
     "geometric": {"degrees": 5.0, "scale": 0.5, "translate": 0.1},
     "noise-safe": {"degrees": 0.0, "scale": 0.0, "translate": 0.0},
@@ -90,7 +113,7 @@ def parse_args() -> argparse.Namespace:
                         help="ultralytics-hbd 的 repo（預設是 repo 旁邊的 ultralytics），必須已放在 PYTHONPATH 最前面")
     parser.add_argument("--name", required=True, help="run 名稱，例如 detector-rod-pre-predict")
     parser.add_argument("--epochs", type=int, default=100)
-    parser.add_argument("--patience", type=int, default=15)
+    parser.add_argument("--patience", type=int, default=0, help="提前停止的 patience；預設 0 不提前停止，跑滿 --epochs（#134）")
     parser.add_argument("--imgsz", type=int, default=1440, help="讀資料與前處理的長邊，預設 1440（ROD 的 half_rgb）")
     parser.add_argument("--batch", type=int, default=6)
     parser.add_argument("--workers", type=int, default=4, help="DataLoader 的行程數；Windows 上每個約占 2 GB 認可記憶體")
@@ -104,8 +127,8 @@ def parse_args() -> argparse.Namespace:
                         help="偵測器輸入的長邊，預設 960；比 --imgsz 小時在前處理之後縮小（#125），讀資料與前處理仍用 --imgsz")
     parser.add_argument("--aug", choices=AUGMENTATIONS, default="noise-safe",
                         help="幾何增強：geometric（#103 的設定，會重新取樣、改變雜訊）或 noise-safe（只有整數位移，雜訊不變）")
-    parser.add_argument("--pad-value", type=int, default=None,
-                        help="mosaic、仿射、letterbox 的填充值（0–255 的尺度）；--pre 時預設 0，否則用 fork 的預設 114")
+    parser.add_argument("--pad-value", type=int, default=0,
+                        help="mosaic、仿射、letterbox 的填充值（0–255 的尺度），預設 0，四組相同（#134）")
     parser.add_argument("--time-only", action="store_true",
                         help="只訓練不評估、不寫指標（量訓練時間用，搭配小的 --epochs）")
     parser.add_argument("--runs-dir", default=RUNS_DIR, type=Path, help="run 資料夾的上層（試跑時可指到暫存資料夾）")
@@ -137,19 +160,22 @@ def fork_state(fork: Path) -> dict[str, str | bool]:
             "dirty": bool(git("status", "--porcelain", "--untracked-files=no"))}
 
 
-def check_pre_support() -> None:
-    """Refuse to train with ``--pre`` on a fork without the ``pre`` hook (#118) or ``pad_value`` (#119).
+def check_fork_support(pre: bool) -> None:
+    """Refuse to train on a fork without ``pad_value`` (#119), or without the ``pre`` hook (#118) for ``--pre``.
+
+    Args:
+        pre: Whether the run attaches ``model.pre``.
 
     Raises:
-        RuntimeError: The imported ultralytics lacks either.
+        RuntimeError: The imported ultralytics lacks what the run needs.
     """
     import inspect
 
     from ultralytics.cfg import DEFAULT_CFG_DICT
     from ultralytics.nn.tasks import BaseModel
 
-    if '"pre"' not in inspect.getsource(BaseModel._predict_once) or "pad_value" not in DEFAULT_CFG_DICT:
-        raise RuntimeError("這個 ultralytics 沒有 model.pre 的 hook（#118）或 pad_value（#119），請更新 fork")
+    if "pad_value" not in DEFAULT_CFG_DICT or (pre and '"pre"' not in inspect.getsource(BaseModel._predict_once)):
+        raise RuntimeError("這個 ultralytics 沒有 pad_value（#119）或 model.pre 的 hook（#118），請更新 fork")
 
 
 def input_classes(transform: str | None, pre: str | None = None,
@@ -275,19 +301,16 @@ def main() -> None:
     train_args = {
         "data": str(args.data), "epochs": args.epochs, "patience": args.patience, "imgsz": args.imgsz,
         "batch": args.batch, "workers": args.workers, "seed": args.seed, "deterministic": True,
-        "pretrained": False,
+        "pretrained": False, "pad_value": args.pad_value, **RECIPE,
         "hsv_h": 0.0, "hsv_s": 0.0, "hsv_v": 0.0, "shear": 0.0, "perspective": 0.0, "flipud": 0.0, "fliplr": 0.5,
         "mosaic": 1.0, **AUGMENTATIONS[args.aug],
     }
     if args.time_only:
         train_args["val"] = False
+    check_fork_support(args.pre is not None)
     if args.pre is not None:
-        check_pre_support()
         if data.get("channels") != 4:
             raise ValueError(f"--pre 要用四通道的資料（make_rod_detection_data.py --layout bayer），{args.data} 不是")
-    pad_value = args.pad_value if args.pad_value is not None else (0 if args.pre is not None else None)
-    if pad_value is not None:
-        train_args["pad_value"] = pad_value
     if not 0 < args.detector_size <= args.imgsz:
         raise ValueError(f"--detector-size 要在 1 到 --imgsz（{args.imgsz}）之間，收到 {args.detector_size}")
     scale = args.detector_size / args.imgsz
@@ -307,10 +330,9 @@ def main() -> None:
             return
         best = train_dir / "weights" / "best.pt"
         for split, data_file in subset_yamls(args.data).items():
-            extra = {} if pad_value is None else {"pad_value": pad_value}
             metrics = YOLO(str(best)).val(validator=validator, data=str(data_file), split="val", imgsz=args.imgsz,
                                           batch=args.batch, workers=args.workers, project=str(run.path),
-                                          name=f"eval-{split}", exist_ok=True, plots=True, **extra)
+                                          name=f"eval-{split}", exist_ok=True, plots=True, pad_value=args.pad_value)
             box = metrics.box
             overall = {"map50": float(box.map50), "map50_95": float(box.map), "precision": float(box.mp),
                        "recall": float(box.mr), "f1": float(2 * box.mp * box.mr / max(box.mp + box.mr, 1e-9))}
