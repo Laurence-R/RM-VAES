@@ -37,7 +37,7 @@ rmvaes/preprocess ─► raw_denoise、tone_curve、upsample、detector_input、
 | `data/splits/` | 定案的資料清單（檔名 + SHA-256），影像不在 repo：`rod.json`（2026-12-13 定案，#100） |
 | `rmvaes/eval/` | `metrics.py`（純函式的 mAP、P/R/F1、bootstrap，和 pycocotools 對齊） |
 | `rmvaes/experiment/` | `start_run()`，每個實驗一個 run 資料夾（見下方） |
-| `scripts/` | 命令列入口：`index_datasets.py`、`make_splits.py`（ROD 的切分與驗證）、`check_rod_raw.py`、`make_rod_detection_data.py`（`--layout rgb|bayer`）、`train_detector.py`（三通道資料加 `--input linear|log`，四通道資料加 `--pre fixed|predict`，兩者擇一；預設是 #110 的設定：YOLO26s、`--imgsz 1440`、`--detector-size 960`、batch 6、4 個 worker、`--aug noise-safe`。`--detector-size` 讓前處理在 `--imgsz` 的完整解析度做完再縮小，驗證時把預測框放大回 loader 的座標）、`eval_detector.py`、`benchmark_detector.py`（ROD 基準從馬賽克到偵測結果的延遲）、`benchmark_operators.py`（可學算子在 1440×928 上的延遲） |
+| `scripts/` | 命令列入口：`index_datasets.py`、`make_splits.py`（ROD 的切分與驗證）、`check_rod_raw.py`、`make_rod_detection_data.py`（`--layout rgb|bayer`）、`train_detector.py`（三通道資料加 `--input linear|log`，四通道資料加 `--pre fixed|predict`，兩者擇一；預設是 #110 的正式設定（#134 定案，四組只差 `--data` 與 `--input` / `--pre`）：YOLO26s、`--imgsz 1440`、`--detector-size 960`、batch 6、4 個 worker、`--aug noise-safe`、MuSGD lr 0.01（`RECIPE`，不用 `auto`）、100 個 epoch 不提前停止、填充值 0。`--detector-size` 讓前處理在 `--imgsz` 的完整解析度做完再縮小，驗證時把預測框放大回 loader 的座標）、`eval_detector.py`、`benchmark_detector.py`（ROD 基準從馬賽克到偵測結果的延遲）、`benchmark_operators.py`（可學算子在 1440×928 上的延遲） |
 
 實作上要知道的事：
 
